@@ -150,10 +150,13 @@ After installing the Release package, close and reopen the widget to remove the 
 - Errors inside Game Bar visibility, compact-mode and resume callbacks are now caught and logged instead of being able to end the widget process. Reading Game Bar's visibility no longer crashes if Game Bar has restarted.
 - Unhandled exceptions that reach the widget's UI thread are now written to `crash-diagnostics.log`, so most unexpected stops leave a trace. Native crashes and exceptions on background threads can still end the widget without an entry, so an empty log does not rule out a crash.
 - The error screen now appears only when the browser, the page renderer or the page itself stops working. GPU, audio/utility and iframe process restarts, which the runtime recovers from by itself, are logged without covering a working player.
+
+## Changes in 1.6.4.1
+
+- Removed the Remote Media Control artwork export that 1.6.3.0 added from that separate project. The widget no longer runs a script in the page every five seconds or rewrites `LocalState\remote-artwork.json`, and it deletes any leftover `remote-artwork.json`/`.tmp` snapshot on start. Remote Media Control falls back to the normal Windows thumbnail.
 - The toolbar adapts to narrow widgets. Below 480 epx the Size, UA, Zoom and Clipboard buttons fold into one **More** (…) menu with the same commands, and the site label shrinks first, so no button is cut off at the 240 epx minimum width. At the very narrowest sizes only the off-site warning icon (or the loading ring) remains of the site label.
 - Mobile mode now reports the Chrome/Edge version of the installed WebView2 runtime instead of a fixed, ageing one. If that version cannot be read, the previous built-in value is used.
 - New automated tests cover the Mobile user-agent builder and the `music.youtube.com` site check. `scripts\Test-Playback.ps1` runs them.
-- Removed the Remote Media Control artwork export that 1.6.3.0 added from that separate project. The widget no longer runs a script in the page every five seconds or rewrites `LocalState\remote-artwork.json`, and it deletes any leftover `remote-artwork.json`/`.tmp` snapshot on start. Remote Media Control falls back to the normal Windows thumbnail.
 
 ## Open in Xbox Game Bar
 

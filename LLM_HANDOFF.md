@@ -5,16 +5,16 @@
 Read this first; it supersedes conflicting facts in the snapshot below.
 
 - **New location:** the project moved to `D:\Users\vigne\Documents\Project\YTM Game Bar`. Paths and links in this document have been updated to match.
-- **Git:** branch `release/1.6.3` has two new commits. `b2b850e` committed all previously uncommitted/untracked 1.6.2/1.6.3 work; `91d91e7` is version 1.6.4.0. Both are **local only**: not pushed and not merged to `master`.
+- **Git:** `master` (fast-forwarded from `release/1.6.3`) has the new commits. `b2b850e` committed all previously uncommitted/untracked 1.6.2/1.6.3 work; `91d91e7` is version 1.6.4.0; `4fdb970` holds the 1.6.4.1 changes, followed by the 1.6.4.1 version bump. All are **local only**: not pushed and not merged to `master`.
 - **1.6.4.0 (commit `91d91e7`):** after a browser-process crash, the replacement browser gets its full per-core event/script setup again; exceptions inside `CoreDispatcher.RunAsync` callbacks are caught and logged; reads of Game Bar's `Visible` property are guarded; Release builds write unhandled exceptions synchronously to `crash-diagnostics.log`; the error overlay is limited to browser exit, renderer exit and an unresponsive renderer.
-- **Also part of 1.6.4.0:**
+- **1.6.4.1 (commit `4fdb970` plus the version bump):**
   - an adaptive toolbar: below 480 epx the Size, UA, Zoom and Clipboard buttons fold into one "More" (…) menu with the same commands, and the origin label shrinks, so nothing is clipped at the 240 epx minimum width;
   - the Mobile user agent is built from the installed WebView2 runtime's own Chrome/Edge major version (Android `EdgA` form, reduced `major.0.0.0` versions) instead of a hard-coded Chrome 151 string, falling back to the old string if the version cannot be read;
   - new pure C# tests for the user-agent builder and the `music.youtube.com` origin check, run by `scripts\Test-Playback.ps1`.
-- **Status:** 1.6.4.0 has been built (Release x64, 0 warnings, valid signature) but has **not** been installed or tested in Game Bar.
+- **Status:** the user installed and tried the early 1.6.4.0 build (crash fixes only) and reported it works fine. Because later builds reused the 1.6.4.0 number, the final build is versioned 1.6.4.1 so Windows installs it as an update; 1.6.4.1 is built (Release x64, 0 warnings, valid signature) but not yet installed or tested in Game Bar.
 - **Origin of the artwork export (resolves the unknown noted in sections 1 and 9):** Remote Media Control is the user's separate project (`D:\Users\vigne\Documents\Project\RemoteMediaControl`), a phone/tablet web remote for whatever is playing on the PC, built on Windows media sessions through a .NET `media-bridge`. On 12 September 2026 an AI agent working in that project wrote `RemoteArtwork.js` and `RemoteArtworkExport.cs`, kept copies and an `Apply-Companion.ps1` script in its `integrations\ytm-game-bar` folder, applied them to this widget, and built/installed it as 1.6.3.0.
   - Its `media-bridge\CompanionArtwork.cs` reads this widget's `LocalState\remote-artwork.json` (package family `YouTubeMusicGameBar_y786xz6mygkst`), accepts it only if `updatedAt` is under 30 seconds old and title/artist match the current Windows media session, re-checks the artwork hostname allowlist, and downloads the image (2 s timeout, 8 MiB cap) to show full-size album art instead of Chromium's ~150 px Windows thumbnail. Without the file it falls back to that thumbnail.
-  - This widget never used the export itself. **The user decided to remove it, and it was removed in 1.6.4.0:** `RemoteArtwork.js`, `RemoteArtworkExport.cs` and their project entries are gone, and the widget deletes any leftover `remote-artwork.json`/`.tmp` on start. Remote Media Control keeps its own consumer code (not changed; it is a separate project) and falls back to the Windows thumbnail. Sections 9 and 13F below describe the export as it was in 1.6.3.0.
+  - This widget never used the export itself. **The user decided to remove it, and it was removed in 1.6.4.1:** `RemoteArtwork.js`, `RemoteArtworkExport.cs` and their project entries are gone, and the widget deletes any leftover `remote-artwork.json`/`.tmp` on start. Remote Media Control keeps its own consumer code (not changed; it is a separate project) and falls back to the Windows thumbnail. Sections 9 and 13F below describe the export as it was in 1.6.3.0.
 - Everything below this section is the earlier 1.6.3.0 snapshot, kept for history.
 
 Prepared: 9 December 2026. User-facing timezone: Asia/Calcutta (IST, UTC+05:30). Application diagnostic timestamps are UTC.
@@ -35,7 +35,7 @@ Open [YouTubeMusicGameBar.sln](<D:/Users/vigne/Documents/Project/YTM Game Bar/Yo
 
 Most important current facts:
 
-- The working source declares **1.6.3.0**, not 1.6.2.0. Both the manifest and assembly versions agree. *(Superseded: the source now declares 1.6.4.0; see the update at the top.)*
+- The working source declares **1.6.3.0**, not 1.6.2.0. Both the manifest and assembly versions agree. *(Superseded: the source now declares 1.6.4.1; see the update at the top.)*
 - Windows reports **1.6.3.0 installed** for the current user.
 - A signed x64 1.6.3.0 MSIX already exists locally. Its signature was valid when checked for this handoff.
 - There are substantial **uncommitted and untracked application changes**. A clone of the current Git commit alone will not contain the current implementation. *(Superseded: this work was committed in `b2b850e` on `release/1.6.3`; see the update at the top.)*
