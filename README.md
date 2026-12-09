@@ -13,8 +13,9 @@ YouTube Music Game Bar is a genuine Xbox Game Bar UWP widget. It hosts the offic
 - Scrollbars are visually hidden on every embedded page while scrolling itself remains enabled for mouse, touch, keyboard, and controller input
 - Compact browser-style webpage zoom control with remembered levels from 50% through 200% and a one-click 100% reset
 - One WebView instance for the widget lifetime, so resizing, pin changes, and focus changes do not deliberately reload the site
-- WebView2 requests its low-memory target while the widget reports that it is hidden, then returns to normal when visible; playback and networking remain active
-- Background-media capability and manual Windows media-control integration so active playback continues when Game Bar leaves the foreground
+- WebView2 requests its low-memory target only while hidden and idle; visible, playing and buffering sessions use the normal target
+- One Windows media session, owned by WebView2/YouTube Music, with the actual song, artwork and media-key controls; no separate generic host card
+- Background-media capability plus a playback-scoped `XboxGameBarWidgetActivity` to keep Game Bar running during long listening sessions, including while its overlay is hidden
 - Compact native Back, Forward, Refresh, and Home toolbar that can be collapsed
 - Only the `internetClient` and `backgroundMediaPlayback` capabilities
 - A registered Start-menu identity lets Windows label the system media card correctly; selecting it forwards directly to the Game Bar widget
@@ -119,7 +120,29 @@ An Xbox Game Bar widget cannot run as a standalone EXE copied from a ZIP. Game B
 
 The package also registers a **YouTube Music Game Bar** Start-menu entry. Windows uses that identity to show the app name instead of **Unknown app** in its media panel. Selecting the Start entry forwards to the real Game Bar widget; it does not open a second desktop player.
 
-The system media card uses a dedicated high-resolution transparent thumbnail so Windows receives the logo's alpha channel directly instead of generating a plated tile fallback. All package, shell, Game Bar, and media logos are generated from the same transparent master artwork.
+All package, shell and Game Bar logos are generated from the same transparent master artwork. The Windows media card's song artwork is supplied by YouTube Music through WebView2; the app no longer creates a second card with a generic logo.
+
+## Playback fixes in 1.6.2.0
+
+- Removed the duplicate generic Windows media card. WebView2 remains the sole owner of song metadata and Windows play/pause/previous/next handling.
+- Added a strongly held Game Bar playback activity with no fixed playback timeout. It is released 30 seconds after playback becomes inactive, or immediately on document replacement or widget cleanup. That grace period covers normal playlist transitions without keeping an idle widget awake indefinitely.
+- Track playback intent using an origin-checked, top-frame-only media-event bridge. Buffering, silence and player mute do not count as pausing; the bridge does not change the site's media session or force playback to resume.
+- Keep the normal WebView2 memory target during playback, even with the overlay hidden. Idle hidden pages still request the low-memory target.
+- Resynchronize playback state and host mute on app resume. Record bounded, local lifecycle diagnostics in Release builds.
+
+The activity follows Microsoft's [Game Bar activity API](https://learn.microsoft.com/en-us/xbox/game-bar/api/xgb-widgetactivity), which supports long-running background widget scenarios. It is not a system-wide power setting and cannot prevent PC sleep, forced process termination, network loss or YouTube's own restrictions.
+
+### Verify playback changes
+
+Run `scripts\Test-Playback.ps1` from PowerShell (Node.js is required for the JavaScript checks). This tests the production lifetime state machine with simulated multi-hour sessions and playlist transitions, and the event bridge with a simulated DOM. It does **not** substitute for a real Game Bar soak test.
+
+After installing the Release package, close and reopen the widget to remove the old process and its media cards. With no other YouTube Music browser tabs playing:
+
+1. Start music. Check that Windows shows exactly one card from this app, with the current song and artwork.
+2. Check Windows play/pause and previous/next. Dismiss Game Bar with Win+G; audio must remain audible.
+3. Leave a playlist playing for at least 90 minutes with Game Bar hidden, including several track transitions. Then reopen it and check that the controls still respond.
+4. Pause for over 30 seconds, then resume. Close/reopen the widget and test again in compact mode.
+5. If a failure occurs, note its time and save `playback-diagnostics.log` (and `.previous.log` if present) from `%LOCALAPPDATA%\Packages\<package-family-name>\LocalState`. Logs contain only timestamps, lifecycle/playback flags, process-failure enums and error codes—not songs, URLs, credentials or cookies. They rotate at approximately 64 KiB per file, with one previous file retained.
 
 ## Open in Xbox Game Bar
 
@@ -153,7 +176,7 @@ The initial size is 900 x 900. Desktop mode supports 240 x 300 through 1600 x 10
 - Permission requests (clipboard read, notifications, and similar) are denied without prompting. Autoplay is left at the runtime default so playback still works. Microphone, camera, and location are additionally impossible because the package never declares those capabilities.
 - Native script dialogs are disabled, so a page cannot raise an `alert()`, `confirm()`, or `prompt()` box, and HTTP authentication prompts are cancelled.
 - The toolbar's clipboard commands run in the host, not the page. Copy reads the current selection; paste inserts the clipboard text into the focused element through the DevTools protocol. Both act only when you choose the menu item, so page script is never granted clipboard access and no host object is exposed to make them work.
-- Host objects are disabled. Fixed document-start style helpers hide scrollbar artwork and apply the user-selected page zoom without reading page data. The only other host-initiated page commands are narrow play/pause calls made when Windows media buttons are pressed.
+- Host objects are disabled. Fixed document-start style helpers hide scrollbar artwork and apply the user-selected page zoom. A narrow playback observer reads media-element state only on `https://music.youtube.com` in the top frame and sends a boolean to the host; both the message source and current page origin are validated. Windows media commands remain handled by WebView2 and the site.
 - The app does not access or log cookies, passwords, headers, tokens, or browser data.
 - The default UWP WebView2 user-data folder is retained to preserve allowed cookies, local storage, and preferences.
 - The **UA** menu selects Mobile or Desktop presentation and remembers the choice. Mobile reports an Android/Edge user-agent; Desktop restores WebView2's genuine default user-agent. Neither mode is used to bypass a Google sign-in rejection.
@@ -216,7 +239,8 @@ and try again.
 
 - Check the Windows volume mixer for the widget process.
 - Confirm the widget has not been explicitly closed with its close command. Dismissing Game Bar with Win+G is supported; closing the widget ends its WebView and playback.
-- Confirm Windows media controls show **YouTube Music** while a song is playing. The package uses that integration to retain background-audio eligibility.
+- Confirm Windows media controls show one card from **YouTube Music Game Bar**, with the current song. The old generic **YouTube Music** card should no longer be present after restarting the updated widget.
+- Check the local playback diagnostics for `playback-activity-started`, `app-suspending`, `browser-process-failed` or a change to `page-playback-active=False` around the failure. A successful build alone cannot confirm the long-session fix on your machine.
 - Check YouTube Music's own playback state and account restrictions.
 - Game Bar, Windows power management, games with exclusive audio modes, and YouTube policies can affect background playback independently of this app.
 
@@ -227,3 +251,9 @@ and try again.
 - Popup-based flows are kept in the same view to prevent uncontrolled windows; a site flow that strictly requires a separate popup may not work.
 - Playback availability, ads, DRM, account entitlements, regional restrictions, and YouTube Premium behavior remain controlled by YouTube.
 - Full interaction with pinned widgets follows Xbox Game Bar's focus and click-through rules.
+
+## Original artwork handoff in 1.6.3.0
+
+Remote Media Control can use original artwork instead of Chromium's small Windows thumbnail. `RemoteArtworkExport.cs` reads `RemoteArtwork.js` every five seconds through the existing top-level YouTube Music WebView and atomically replaces one current-track snapshot in package-local `LocalState/remote-artwork.json`. The snapshot contains only the current title, artist, largest declared artwork URL and timestamp. It does not register a second Windows media session or alter playback handlers.
+
+The corresponding Remote Media Control bridge validates the source, current title/artist, timestamp and exact HTTPS image hostname before fetching the original image. Windows artwork is the fallback when the handoff is absent, stale or unavailable. No track search or catalogue service is involved. Close/reopen the widget after updating so the handoff becomes active.

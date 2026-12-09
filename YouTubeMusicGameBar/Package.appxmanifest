@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <Package
   xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
   xmlns:mp="http://schemas.microsoft.com/appx/2014/phone/manifest"
@@ -9,7 +9,7 @@
   <Identity
     Name="YouTubeMusicGameBar"
     Publisher="CN=superdextron"
-    Version="1.6.0.0" />
+    Version="1.6.3.0" />
 
   <mp:PhoneIdentity
     PhoneProductId="9d59ed46-e279-46a8-ace6-94e86a93eea7"

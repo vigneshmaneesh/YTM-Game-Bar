@@ -6,9 +6,7 @@ using Microsoft.Web.WebView2.Core;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Data.Json;
 using Windows.Foundation;
-using Windows.Media;
 using Windows.Storage;
-using Windows.Storage.Streams;
 using Windows.UI.Xaml;
 using Windows.UI.Xaml.Controls;
 using Windows.UI.Xaml.Navigation;
@@ -28,12 +26,6 @@ namespace YouTubeMusicGameBar
         private const string ZoomPreferenceKey = "ZoomPercentage";
         private const string MobileUserAgentPreference = "mobile";
         private const string DesktopUserAgentPreference = "desktop";
-        private const string PlayMediaScript =
-            "(() => { const media = document.querySelector('video, audio'); " +
-            "if (!media) return false; void media.play(); return true; })()";
-        private const string PauseMediaScript =
-            "(() => { const media = document.querySelector('video, audio'); " +
-            "if (!media) return false; media.pause(); return true; })()";
         private const string HideScrollBarsScript =
             "(() => { " +
             "const styleId = 'youtube-music-game-bar-hidden-scrollbars'; " +
@@ -62,6 +54,7 @@ namespace YouTubeMusicGameBar
             "Chrome/151.0.0.0 Mobile Safari/537.36 EdgA/151.0.0.0";
 
         private XboxGameBarWidget _gameBarWidget;
+        private RemoteArtworkExport _remoteArtworkExport;
         private Uri _pendingNavigationUri;
         private bool _showingBlockedNavigationNotice;
         private bool _initializationStarted;
@@ -69,14 +62,17 @@ namespace YouTubeMusicGameBar
         private bool _hasCompletedInitialNavigation;
         private bool _widgetEventsSubscribed;
         private bool _webViewEventsSubscribed;
-        private bool _systemMediaControlsSubscribed;
         private bool _resourcesReleased;
         private bool _useMobileUserAgent;
         private int _zoomPercentage;
         private string _defaultUserAgent;
         private string _zoomDocumentScriptId;
         private CoreWebView2MemoryUsageTargetLevel? _currentMemoryUsageTargetLevel;
-        private SystemMediaTransportControls _systemMediaControls;
+        private XboxGameBarWidgetActivity _playbackActivity;
+        private bool? _lastReportedPlaybackActive;
+        private readonly PlaybackActivityPolicy _playbackPolicy = new PlaybackActivityPolicy();
+        private readonly System.Diagnostics.Stopwatch _playbackClock = System.Diagnostics.Stopwatch.StartNew();
+        private readonly DispatcherTimer _playbackIdleTimer = new DispatcherTimer();
 
         public MainWidget()
         {
@@ -86,6 +82,7 @@ namespace YouTubeMusicGameBar
             UpdateUserAgentMenuState();
             UpdateZoomControlState();
             Loaded += MainWidget_Loaded;
+            _playbackIdleTimer.Tick += PlaybackIdleTimer_Tick;
         }
 
         protected override void OnNavigatedTo(NavigationEventArgs args)
@@ -135,6 +132,11 @@ namespace YouTubeMusicGameBar
                 }
 
                 await ConfigureCoreWebViewAsync();
+                if (_resourcesReleased)
+                {
+                    _initializationStarted = false;
+                    return;
+                }
                 _isInitialized = true;
                 _initializationStarted = false;
                 RefreshButton.IsEnabled = true;
@@ -183,12 +185,21 @@ namespace YouTubeMusicGameBar
             // remain enabled for wheel, touch, keyboard, and controller input.
             await core.AddScriptToExecuteOnDocumentCreatedAsync(HideScrollBarsScript);
             await RegisterZoomDocumentScriptAsync(core);
+            StorageFile playbackScript = await Windows.ApplicationModel.Package.Current.InstalledLocation
+                .GetFileAsync("PlaybackState.js");
+            await core.AddScriptToExecuteOnDocumentCreatedAsync(await FileIO.ReadTextAsync(playbackScript));
+
+            if (_resourcesReleased)
+            {
+                return;
+            }
 
             if (!_webViewEventsSubscribed)
             {
                 core.NewWindowRequested += CoreWebView2_NewWindowRequested;
                 core.IsDocumentPlayingAudioChanged += CoreWebView2_IsDocumentPlayingAudioChanged;
                 core.IsMutedChanged += CoreWebView2_IsMutedChanged;
+                core.WebMessageReceived += CoreWebView2_WebMessageReceived;
                 core.SourceChanged += CoreWebView2_SourceChanged;
                 core.ServerCertificateErrorDetected += CoreWebView2_ServerCertificateErrorDetected;
                 core.DownloadStarting += CoreWebView2_DownloadStarting;
@@ -199,96 +210,136 @@ namespace YouTubeMusicGameBar
 
             UpdateWebViewMemoryUsageTarget(_gameBarWidget == null || _gameBarWidget.Visible);
             UpdateOriginIndicator();
-            ConfigureSystemMediaControls();
+            _remoteArtworkExport = new RemoteArtworkExport(core);
+            // WebView2 already owns the real Windows media session, including song
+            // metadata, artwork and media-key handlers. Do not register a second SMTC.
+            PlaybackDiagnostics.Write("browser-ready; native WebView2 media session only");
         }
 
-        private void ConfigureSystemMediaControls()
+        private static bool IsMusicOrigin(string source)
         {
-            try
-            {
-                _systemMediaControls = SystemMediaTransportControls.GetForCurrentView();
-                _systemMediaControls.IsEnabled = true;
-                _systemMediaControls.IsPlayEnabled = true;
-                _systemMediaControls.IsPauseEnabled = true;
-                _systemMediaControls.IsNextEnabled = false;
-                _systemMediaControls.IsPreviousEnabled = false;
-                if (!_systemMediaControlsSubscribed)
-                {
-                    _systemMediaControls.ButtonPressed += SystemMediaControls_ButtonPressed;
-                    _systemMediaControlsSubscribed = true;
-                }
-
-                _systemMediaControls.DisplayUpdater.Type = MediaPlaybackType.Music;
-                _systemMediaControls.DisplayUpdater.MusicProperties.Title = "YouTube Music";
-                _systemMediaControls.DisplayUpdater.Thumbnail =
-                    RandomAccessStreamReference.CreateFromUri(
-                        new Uri("ms-appx:///Assets/MediaThumbnail.png"));
-                _systemMediaControls.DisplayUpdater.Update();
-                UpdateSystemMediaPlaybackStatus();
-                DebugLog.Write("System media controls configured for background audio.");
-            }
-            catch (Exception exception)
-            {
-                DebugLog.Write("System media controls could not be configured: {0}", exception);
-            }
+            Uri uri;
+            return Uri.TryCreate(source, UriKind.Absolute, out uri) &&
+                uri.Scheme == Uri.UriSchemeHttps && uri.IsDefaultPort &&
+                string.Equals(uri.Host, YouTubeMusicHome.Host, StringComparison.OrdinalIgnoreCase);
         }
 
-        private void UpdateSystemMediaPlaybackStatus()
+        private void CoreWebView2_WebMessageReceived(CoreWebView2 sender, CoreWebView2WebMessageReceivedEventArgs args)
         {
-            if (_systemMediaControls == null || MusicWebView.CoreWebView2 == null)
+            // Only the top-level music site may influence the playback lifetime.
+            // This bridge carries one boolean: no credentials, URLs or metadata.
+            if (_resourcesReleased || !IsMusicOrigin(args.Source) || !IsMusicOrigin(sender.Source))
             {
                 return;
             }
 
-            _systemMediaControls.PlaybackStatus = MusicWebView.CoreWebView2.IsDocumentPlayingAudio
-                ? MediaPlaybackStatus.Playing
-                : MediaPlaybackStatus.Paused;
+            try
+            {
+                string message = args.WebMessageAsJson;
+                JsonObject state;
+                if (message.Length > 256 || !JsonObject.TryParse(message, out state) ||
+                    state.GetNamedString("type", "") != "ytm-playback-state" ||
+                    !state.ContainsKey("active") || state["active"].ValueType != JsonValueType.Boolean)
+                {
+                    return;
+                }
+
+                bool active = state.GetNamedBoolean("active");
+                if (_lastReportedPlaybackActive != active)
+                {
+                    _lastReportedPlaybackActive = active;
+                    PlaybackDiagnostics.Write("page-playback-active=" + active);
+                }
+                _playbackPolicy.ReportPlayback(active, _playbackClock.Elapsed);
+                UpdatePlaybackActivity();
+            }
+            catch (Exception exception)
+            {
+                DebugLog.Write("Ignored invalid playback-state message: {0}", exception.HResult);
+            }
         }
 
-        private async void SystemMediaControls_ButtonPressed(
-            SystemMediaTransportControls sender,
-            SystemMediaTransportControlsButtonPressedEventArgs args)
+        private void RequestPlaybackState()
         {
-            string script;
-            MediaPlaybackStatus requestedStatus;
-
-            switch (args.Button)
+            CoreWebView2 core = MusicWebView.CoreWebView2;
+            if (_resourcesReleased || core == null || !IsMusicOrigin(core.Source))
             {
-                case SystemMediaTransportControlsButton.Play:
-                    script = PlayMediaScript;
-                    requestedStatus = MediaPlaybackStatus.Playing;
-                    break;
-                case SystemMediaTransportControlsButton.Pause:
-                    script = PauseMediaScript;
-                    requestedStatus = MediaPlaybackStatus.Paused;
-                    break;
-                default:
-                    return;
+                return;
             }
 
-            await Dispatcher.RunAsync(
-                Windows.UI.Core.CoreDispatcherPriority.Normal,
-                async () =>
+            try
+            {
+                core.PostWebMessageAsString("ytm-request-playback-state");
+            }
+            catch (Exception exception)
+            {
+                PlaybackDiagnostics.Write("state-request-failed; hr=" + exception.HResult);
+            }
+        }
+
+        private void UpdatePlaybackActivity()
+        {
+            bool keepAlive = !_resourcesReleased && _playbackPolicy.ShouldKeepAlive(_playbackClock.Elapsed);
+            _playbackIdleTimer.Stop();
+            if (keepAlive && _playbackPolicy.ReleaseAt.HasValue)
+            {
+                TimeSpan remaining = _playbackPolicy.ReleaseAt.Value - _playbackClock.Elapsed;
+                _playbackIdleTimer.Interval = remaining > TimeSpan.Zero ? remaining : TimeSpan.FromMilliseconds(1);
+                _playbackIdleTimer.Start();
+            }
+
+            try
+            {
+                if (keepAlive && _playbackActivity == null && _gameBarWidget != null)
                 {
-                    try
-                    {
-                        if (_isInitialized && MusicWebView.CoreWebView2 != null)
-                        {
-                            await MusicWebView.CoreWebView2.ExecuteScriptAsync(script);
-                            sender.PlaybackStatus = requestedStatus;
-                        }
-                    }
-                    catch (Exception exception)
-                    {
-                        DebugLog.Write("System media command failed: {0}", exception);
-                    }
-                });
+                    // Keep this object strongly referenced for the whole listening
+                    // session, not merely while the overlay is on screen.
+                    _playbackActivity = new XboxGameBarWidgetActivity(_gameBarWidget, "YouTubeMusicPlayback");
+                    PlaybackDiagnostics.Write("playback-activity-started");
+                }
+                else if (!keepAlive && _playbackActivity != null)
+                {
+                    XboxGameBarWidgetActivity activity = _playbackActivity;
+                    _playbackActivity = null;
+                    activity.Complete();
+                    PlaybackDiagnostics.Write("playback-activity-completed");
+                }
+            }
+            catch (Exception exception)
+            {
+                PlaybackDiagnostics.Write("playback-activity-failed; hr=" + exception.HResult);
+            }
+
+            if (!_resourcesReleased)
+            {
+                UpdateWebViewMemoryUsageTarget(_gameBarWidget == null || _gameBarWidget.Visible);
+            }
+        }
+
+        private void PlaybackIdleTimer_Tick(object sender, object args)
+        {
+            UpdatePlaybackActivity();
+        }
+
+        internal void RefreshPlaybackAfterResume()
+        {
+            if (_resourcesReleased)
+            {
+                return;
+            }
+
+            EnsureWebViewAudioOutputEnabled(MusicWebView.CoreWebView2, "app resume");
+            UpdatePlaybackActivity();
+            RequestPlaybackState();
         }
 
         private void CoreWebView2_IsDocumentPlayingAudioChanged(CoreWebView2 sender, object args)
         {
-            UpdateSystemMediaPlaybackStatus();
+            // Audible output is not the same as playback intent: silence, buffering
+            // and muted tracks must not tear down the background activity.
+            RequestPlaybackState();
             DebugLog.Write("WebView2 audio-playing state changed: {0}", sender.IsDocumentPlayingAudio);
+            PlaybackDiagnostics.Write("audio-audible=" + sender.IsDocumentPlayingAudio);
         }
 
         private void CoreWebView2_IsMutedChanged(CoreWebView2 sender, object args)
@@ -301,15 +352,15 @@ namespace YouTubeMusicGameBar
 
         private void EnsureWebViewAudioOutputEnabled(CoreWebView2 core, string reason)
         {
-            if (core == null || !core.IsMuted)
-            {
-                return;
-            }
-
             try
             {
+                if (_resourcesReleased || core == null || !core.IsMuted)
+                {
+                    return;
+                }
                 core.IsMuted = false;
                 DebugLog.Write("Cleared WebView2 host mute after {0}.", reason);
+                PlaybackDiagnostics.Write("host-mute-cleared");
             }
             catch (Exception exception)
             {
@@ -325,7 +376,8 @@ namespace YouTubeMusicGameBar
                 return;
             }
 
-            CoreWebView2MemoryUsageTargetLevel targetLevel = isVisible
+            CoreWebView2MemoryUsageTargetLevel targetLevel =
+                isVisible || _playbackPolicy.ShouldKeepAlive(_playbackClock.Elapsed)
                 ? CoreWebView2MemoryUsageTargetLevel.Normal
                 : CoreWebView2MemoryUsageTargetLevel.Low;
 
@@ -336,11 +388,12 @@ namespace YouTubeMusicGameBar
 
             try
             {
-                // Low is deliberately not WebView suspension: YouTube Music keeps
-                // running scripts, networking, and audio while Game Bar is hidden.
+                // Only trim an idle, hidden player. Never trim active/buffering
+                // playback merely because the user returned to their game.
                 core.MemoryUsageTargetLevel = targetLevel;
                 _currentMemoryUsageTargetLevel = targetLevel;
                 DebugLog.Write("WebView2 memory target changed: {0}", targetLevel);
+                PlaybackDiagnostics.Write("memory-target=" + targetLevel);
             }
             catch (Exception exception)
             {
@@ -572,7 +625,7 @@ namespace YouTubeMusicGameBar
                 LoadingOverlay.Visibility = Visibility.Collapsed;
                 ErrorOverlay.Visibility = Visibility.Collapsed;
                 EnsureWebViewAudioOutputEnabled(MusicWebView.CoreWebView2, "navigation completion");
-                UpdateSystemMediaPlaybackStatus();
+                RequestPlaybackState();
                 DebugLog.Write("Navigation completed successfully.");
                 return;
             }
@@ -609,6 +662,14 @@ namespace YouTubeMusicGameBar
         private void MusicWebView_CoreProcessFailed(WebView2 sender, CoreWebView2ProcessFailedEventArgs args)
         {
             DebugLog.Write("WebView2 process failure: {0}, reason={1}", args.ProcessFailedKind, args.Reason);
+            PlaybackDiagnostics.Write("browser-process-failed; kind=" + args.ProcessFailedKind + "; reason=" + args.Reason);
+            if (args.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited ||
+                args.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessExited)
+            {
+                _playbackPolicy.Reset();
+                _lastReportedPlaybackActive = null;
+                UpdatePlaybackActivity();
+            }
             SetNavigationBusy(false);
             ShowError(
                 "The YouTube Music browser process stopped",
@@ -670,6 +731,14 @@ namespace YouTubeMusicGameBar
 
         private void CoreWebView2_SourceChanged(CoreWebView2 sender, CoreWebView2SourceChangedEventArgs args)
         {
+            if (args.IsNewDocument)
+            {
+                // A replaced document must not retain the previous page's activity.
+                // Same-document track changes deliberately do not take this path.
+                _playbackPolicy.Reset();
+                _lastReportedPlaybackActive = null;
+                UpdatePlaybackActivity();
+            }
             UpdateOriginIndicator();
         }
 
@@ -1115,7 +1184,13 @@ namespace YouTubeMusicGameBar
             }
 
             _resourcesReleased = true;
+            _remoteArtworkExport?.Dispose();
+            _remoteArtworkExport = null;
             DebugLog.Write("Releasing widget resources after {0}.", reason);
+            PlaybackDiagnostics.Write("widget-resources-released");
+            _playbackPolicy.Reset();
+            UpdatePlaybackActivity();
+            _playbackIdleTimer.Tick -= PlaybackIdleTimer_Tick;
 
             Loaded -= MainWidget_Loaded;
             UnsubscribeFromWidgetEvents();
@@ -1126,34 +1201,13 @@ namespace YouTubeMusicGameBar
                 core.NewWindowRequested -= CoreWebView2_NewWindowRequested;
                 core.IsDocumentPlayingAudioChanged -= CoreWebView2_IsDocumentPlayingAudioChanged;
                 core.IsMutedChanged -= CoreWebView2_IsMutedChanged;
+                core.WebMessageReceived -= CoreWebView2_WebMessageReceived;
                 core.SourceChanged -= CoreWebView2_SourceChanged;
                 core.ServerCertificateErrorDetected -= CoreWebView2_ServerCertificateErrorDetected;
                 core.DownloadStarting -= CoreWebView2_DownloadStarting;
                 core.PermissionRequested -= CoreWebView2_PermissionRequested;
                 core.BasicAuthenticationRequested -= CoreWebView2_BasicAuthenticationRequested;
                 _webViewEventsSubscribed = false;
-            }
-
-            if (_systemMediaControls != null)
-            {
-                try
-                {
-                    if (_systemMediaControlsSubscribed)
-                    {
-                        _systemMediaControls.ButtonPressed -= SystemMediaControls_ButtonPressed;
-                        _systemMediaControlsSubscribed = false;
-                    }
-
-                    _systemMediaControls.PlaybackStatus = MediaPlaybackStatus.Closed;
-                    _systemMediaControls.IsEnabled = false;
-                    _systemMediaControls.DisplayUpdater.ClearAll();
-                }
-                catch (Exception exception)
-                {
-                    DebugLog.Write("Could not release system media controls: {0}", exception);
-                }
-
-                _systemMediaControls = null;
             }
 
             MusicWebView.CoreProcessFailed -= MusicWebView_CoreProcessFailed;
@@ -1199,10 +1253,30 @@ namespace YouTubeMusicGameBar
 
         private void GameBarWidget_VisibleChanged(XboxGameBarWidget sender, object args)
         {
-            DebugLog.Write("Game Bar visibility changed: visible={0}", sender.Visible);
-            UpdateWebViewMemoryUsageTarget(sender.Visible);
-            EnsureWebViewAudioOutputEnabled(MusicWebView.CoreWebView2, "Game Bar visibility change");
-            UpdateSystemMediaPlaybackStatus();
+            RefreshPlaybackFromGameBar();
+        }
+
+        private async void RefreshPlaybackFromGameBar()
+        {
+            try
+            {
+                // Game Bar callbacks need not arrive on the WebView's UI thread.
+                await Dispatcher.RunAsync(Windows.UI.Core.CoreDispatcherPriority.Normal, () =>
+                {
+                    if (_resourcesReleased || _gameBarWidget == null)
+                    {
+                        return;
+                    }
+                    PlaybackDiagnostics.Write("widget-visible=" + _gameBarWidget.Visible);
+                    UpdatePlaybackActivity();
+                    EnsureWebViewAudioOutputEnabled(MusicWebView.CoreWebView2, "Game Bar state change");
+                    RequestPlaybackState();
+                });
+            }
+            catch (Exception exception)
+            {
+                PlaybackDiagnostics.Write("widget-state-refresh-failed; hr=" + exception.HResult);
+            }
         }
 
         private void GameBarWidget_PinnedChanged(XboxGameBarWidget sender, object args)
@@ -1220,9 +1294,7 @@ namespace YouTubeMusicGameBar
 
         private void GameBarWidget_DisplayModeChanged(XboxGameBarWidget sender, object args)
         {
-            DebugLog.Write("Game Bar display mode changed: {0}", sender.GameBarDisplayMode);
-            EnsureWebViewAudioOutputEnabled(MusicWebView.CoreWebView2, "Game Bar display-mode change");
-            UpdateSystemMediaPlaybackStatus();
+            RefreshPlaybackFromGameBar();
         }
 
         private async void GameBarWidget_CompactModeEnabledChanged(XboxGameBarWidget sender, object args)

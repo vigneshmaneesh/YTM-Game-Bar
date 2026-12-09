@@ -12,11 +12,13 @@ namespace YouTubeMusicGameBar
     {
         private const string WidgetExtensionId = "YouTubeMusicWidget";
         private XboxGameBarWidget _widget;
+        private Windows.UI.Core.CoreDispatcher _widgetDispatcher;
 
         public App()
         {
             InitializeComponent();
             Suspending += OnSuspending;
+            Resuming += OnResuming;
             EnteredBackground += OnEnteredBackground;
             LeavingBackground += OnLeavingBackground;
             UnhandledException += OnUnhandledException;
@@ -66,6 +68,7 @@ namespace YouTubeMusicGameBar
                 Window.Current.Content = rootFrame;
 
                 _widget = new XboxGameBarWidget(widgetArgs, Window.Current.CoreWindow, rootFrame);
+                _widgetDispatcher = Window.Current.Dispatcher;
                 if (!rootFrame.Navigate(typeof(MainWidget), _widget))
                 {
                     ShowActivationError("The YouTube Music widget page could not be opened.");
@@ -148,24 +151,60 @@ namespace YouTubeMusicGameBar
             }
 
             _widget = null;
+            _widgetDispatcher = null;
         }
 
-        private void OnSuspending(object sender, SuspendingEventArgs args)
+        private async void OnSuspending(object sender, SuspendingEventArgs args)
         {
             // Keep the widget reference intact. Background-media playback should
             // prevent suspension while audio is active, and clearing this object
             // would sever Game Bar state if Windows later resumes the same process.
-            DebugLog.Write("Application suspending while no background audio is active.");
+            DebugLog.Write("Application suspending.");
+            SuspendingDeferral deferral = args.SuspendingOperation.GetDeferral();
+            try
+            {
+                // Finish the breadcrumb before Windows freezes the process.
+                await PlaybackDiagnostics.WriteAsync("app-suspending");
+            }
+            finally
+            {
+                deferral.Complete();
+            }
+        }
+
+        private async void OnResuming(object sender, object args)
+        {
+            PlaybackDiagnostics.Write("app-resuming");
+            Windows.UI.Core.CoreDispatcher dispatcher = _widgetDispatcher;
+            if (dispatcher == null)
+            {
+                return;
+            }
+
+            try
+            {
+                await dispatcher.RunAsync(Windows.UI.Core.CoreDispatcherPriority.Normal, () =>
+                {
+                    MainWidget page = (Window.Current?.Content as Frame)?.Content as MainWidget;
+                    page?.RefreshPlaybackAfterResume();
+                });
+            }
+            catch (Exception exception)
+            {
+                PlaybackDiagnostics.Write("resume-refresh-failed; hr=" + exception.HResult);
+            }
         }
 
         private void OnEnteredBackground(object sender, EnteredBackgroundEventArgs args)
         {
             DebugLog.Write("Application entered background; background-media mode remains active.");
+            PlaybackDiagnostics.Write("app-entered-background");
         }
 
         private void OnLeavingBackground(object sender, LeavingBackgroundEventArgs args)
         {
             DebugLog.Write("Application returned to foreground.");
+            PlaybackDiagnostics.Write("app-leaving-background");
         }
 
         private void OnUnhandledException(object sender, Windows.UI.Xaml.UnhandledExceptionEventArgs args)

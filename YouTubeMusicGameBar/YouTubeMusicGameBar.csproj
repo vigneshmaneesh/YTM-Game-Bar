@@ -68,6 +68,9 @@
       <DependentUpon>App.xaml</DependentUpon>
     </Compile>
     <Compile Include="DebugLog.cs" />
+    <Compile Include="PlaybackActivityPolicy.cs" />
+    <Compile Include="PlaybackDiagnostics.cs" />
+    <Compile Include="RemoteArtworkExport.cs" />
     <Compile Include="MainWidget.xaml.cs">
       <DependentUpon>MainWidget.xaml</DependentUpon>
     </Compile>
@@ -94,6 +97,8 @@
   </ItemGroup>
   <ItemGroup>
     <Content Include="Assets\**\*.png" />
+    <Content Include="PlaybackState.js" />
+    <Content Include="RemoteArtwork.js" />
     <Content Include="Properties\Default.rd.xml" />
   </ItemGroup>
   <ItemGroup>
