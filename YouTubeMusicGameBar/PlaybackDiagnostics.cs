@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Windows.Storage;
@@ -46,6 +47,42 @@ namespace YouTubeMusicGameBar
             {
                 Gate.Release();
                 Interlocked.Decrement(ref _pending);
+            }
+        }
+
+        // Called from the unhandled-exception handler, after which the process
+        // usually ends, so this writes synchronously to its own small file rather
+        // than queueing behind the asynchronous log. It records the exception type,
+        // HRESULT and call stack (code locations only), never the message text.
+        internal static void WriteUnhandledException(Exception exception)
+        {
+            try
+            {
+                string folder = ApplicationData.Current.LocalFolder.Path;
+                string path = Path.Combine(folder, "crash-diagnostics.log");
+                FileInfo existing = new FileInfo(path);
+                if (existing.Exists && existing.Length >= 64 * 1024)
+                {
+                    File.Copy(path, Path.Combine(folder, "crash-diagnostics.previous.log"), true);
+                    File.Delete(path);
+                }
+
+                string stack = exception?.StackTrace ?? "";
+                stack = stack.Replace("\r", "").Replace("\n", " | ");
+                if (stack.Length > 4000)
+                {
+                    stack = stack.Substring(0, 4000);
+                }
+
+                string line = DateTimeOffset.UtcNow.ToString("O") +
+                    " unhandled-exception; type=" + (exception?.GetType().FullName ?? "unknown") +
+                    "; hr=0x" + (exception?.HResult ?? 0).ToString("X8") +
+                    "; stack=" + stack + Environment.NewLine;
+                File.AppendAllText(path, line);
+            }
+            catch
+            {
+                // Never let crash logging raise a second exception.
             }
         }
     }

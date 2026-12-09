@@ -9,7 +9,7 @@
   <Identity
     Name="YouTubeMusicGameBar"
     Publisher="CN=superdextron"
-    Version="1.6.3.0" />
+    Version="1.6.4.0" />
 
   <mp:PhoneIdentity
     PhoneProductId="9d59ed46-e279-46a8-ace6-94e86a93eea7"

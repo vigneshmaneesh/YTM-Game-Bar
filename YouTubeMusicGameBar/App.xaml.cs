@@ -185,8 +185,17 @@ namespace YouTubeMusicGameBar
             {
                 await dispatcher.RunAsync(Windows.UI.Core.CoreDispatcherPriority.Normal, () =>
                 {
-                    MainWidget page = (Window.Current?.Content as Frame)?.Content as MainWidget;
-                    page?.RefreshPlaybackAfterResume();
+                    // CoreDispatcher does not pass callback exceptions back to this
+                    // await, so an escaped exception here would end the process.
+                    try
+                    {
+                        MainWidget page = (Window.Current?.Content as Frame)?.Content as MainWidget;
+                        page?.RefreshPlaybackAfterResume();
+                    }
+                    catch (Exception exception)
+                    {
+                        PlaybackDiagnostics.Write("resume-refresh-failed; hr=" + exception.HResult);
+                    }
                 });
             }
             catch (Exception exception)
@@ -210,6 +219,9 @@ namespace YouTubeMusicGameBar
         private void OnUnhandledException(object sender, Windows.UI.Xaml.UnhandledExceptionEventArgs args)
         {
             DebugLog.Write("Unhandled UI exception: {0}", args.Exception);
+            // The process normally ends after this handler, so record the crash
+            // synchronously. Without this, a Release-build crash leaves no trace.
+            PlaybackDiagnostics.WriteUnhandledException(args.Exception);
         }
     }
 }

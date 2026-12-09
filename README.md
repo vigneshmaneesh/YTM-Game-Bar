@@ -142,7 +142,14 @@ After installing the Release package, close and reopen the widget to remove the 
 2. Check Windows play/pause and previous/next. Dismiss Game Bar with Win+G; audio must remain audible.
 3. Leave a playlist playing for at least 90 minutes with Game Bar hidden, including several track transitions. Then reopen it and check that the controls still respond.
 4. Pause for over 30 seconds, then resume. Close/reopen the widget and test again in compact mode.
-5. If a failure occurs, note its time and save `playback-diagnostics.log` (and `.previous.log` if present) from `%LOCALAPPDATA%\Packages\<package-family-name>\LocalState`. Logs contain only timestamps, lifecycle/playback flags, process-failure enums and error codes—not songs, URLs, credentials or cookies. They rotate at approximately 64 KiB per file, with one previous file retained.
+5. If a failure occurs, note its time and save `playback-diagnostics.log` and `crash-diagnostics.log` (and their `.previous.log` files if present) from `%LOCALAPPDATA%\Packages\<package-family-name>\LocalState`. Logs contain only timestamps, lifecycle/playback flags, process-failure enums, Chromium process names and error codes; crash entries add the exception type and code call stack. They never contain songs, URLs, exception messages, credentials or cookies. Each rotates at approximately 64 KiB, with one previous file retained.
+
+## Reliability fixes in 1.6.4.0
+
+- After the WebView2 browser process exits, **Try again** now sets up the replacement browser completely: its certificate, download, permission and popup rules, playback bridge and document scripts. Previously a replacement browser could run without those rules, and a second artwork-export timer could be left running.
+- Errors inside Game Bar visibility, compact-mode and resume callbacks are now caught and logged instead of being able to end the widget process. Reading Game Bar's visibility no longer crashes if Game Bar has restarted.
+- Release builds record any unhandled crash in `crash-diagnostics.log`, so an unexpected stop leaves a trace.
+- The error screen now appears only when the browser, the page renderer or the page itself stops working. GPU, audio/utility and iframe process restarts, which the runtime recovers from by itself, are logged without covering a working player.
 
 ## Open in Xbox Game Bar
 
@@ -240,7 +247,7 @@ and try again.
 - Check the Windows volume mixer for the widget process.
 - Confirm the widget has not been explicitly closed with its close command. Dismissing Game Bar with Win+G is supported; closing the widget ends its WebView and playback.
 - Confirm Windows media controls show one card from **YouTube Music Game Bar**, with the current song. The old generic **YouTube Music** card should no longer be present after restarting the updated widget.
-- Check the local playback diagnostics for `playback-activity-started`, `app-suspending`, `browser-process-failed` or a change to `page-playback-active=False` around the failure. A successful build alone cannot confirm the long-session fix on your machine.
+- Check the local playback diagnostics for `playback-activity-started`, `app-suspending`, `browser-process-failed` or a change to `page-playback-active=False` around the failure, and `crash-diagnostics.log` for an `unhandled-exception` entry at that time. A successful build alone cannot confirm the long-session fix on your machine.
 - Check YouTube Music's own playback state and account restrictions.
 - Game Bar, Windows power management, games with exclusive audio modes, and YouTube policies can affect background playback independently of this app.
 

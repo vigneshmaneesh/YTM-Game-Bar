@@ -61,7 +61,10 @@ namespace YouTubeMusicGameBar
         private bool _isInitialized;
         private bool _hasCompletedInitialNavigation;
         private bool _widgetEventsSubscribed;
-        private bool _webViewEventsSubscribed;
+        // The CoreWebView2 that currently carries this page's event handlers and
+        // document scripts. A browser-process crash replaces the core, so this is
+        // tracked per instance rather than with a single "already subscribed" flag.
+        private CoreWebView2 _configuredCore;
         private bool _resourcesReleased;
         private bool _useMobileUserAgent;
         private int _zoomPercentage;
@@ -144,7 +147,10 @@ namespace YouTubeMusicGameBar
                 ClipboardButton.IsEnabled = true;
 
                 DebugLog.Write("WebView2 initialised successfully.");
-                MusicWebView.Source = YouTubeMusicHome;
+                // Navigate the core directly: after a crash recovery the Source
+                // property may already hold a URI, and assigning it again is not
+                // guaranteed to start a navigation.
+                MusicWebView.CoreWebView2.Navigate(YouTubeMusicHome.AbsoluteUri);
             }
             catch (Exception exception)
             {
@@ -166,7 +172,12 @@ namespace YouTubeMusicGameBar
         {
             CoreWebView2 core = MusicWebView.CoreWebView2;
             core.IsMuted = false;
-            _defaultUserAgent = core.Settings.UserAgent;
+            if (_defaultUserAgent == null)
+            {
+                // Read once, before any override. A retry that reuses this core
+                // would otherwise record the mobile override as the genuine default.
+                _defaultUserAgent = core.Settings.UserAgent;
+            }
             ApplyUserAgent(core);
             core.Settings.IsStatusBarEnabled = false;
             core.Settings.AreHostObjectsAllowed = false;
@@ -181,21 +192,30 @@ namespace YouTubeMusicGameBar
             core.Settings.AreDevToolsEnabled = false;
 #endif
 
-            // This changes only the scrollbar's appearance. Overflow and scrolling
-            // remain enabled for wheel, touch, keyboard, and controller input.
-            await core.AddScriptToExecuteOnDocumentCreatedAsync(HideScrollBarsScript);
-            await RegisterZoomDocumentScriptAsync(core);
-            StorageFile playbackScript = await Windows.ApplicationModel.Package.Current.InstalledLocation
-                .GetFileAsync("PlaybackState.js");
-            await core.AddScriptToExecuteOnDocumentCreatedAsync(await FileIO.ReadTextAsync(playbackScript));
-
-            if (_resourcesReleased)
+            if (core != _configuredCore)
             {
-                return;
-            }
+                // A new core (first start, or a replacement after the browser
+                // process exited) has none of the old core's handlers, document
+                // scripts or memory target. Without this, a recovered browser
+                // would silently lose the certificate, download, permission and
+                // popup policies below.
+                DetachCoreWebViewEvents();
+                _zoomDocumentScriptId = null;
+                _currentMemoryUsageTargetLevel = null;
 
-            if (!_webViewEventsSubscribed)
-            {
+                // This changes only the scrollbar's appearance. Overflow and scrolling
+                // remain enabled for wheel, touch, keyboard, and controller input.
+                await core.AddScriptToExecuteOnDocumentCreatedAsync(HideScrollBarsScript);
+                await RegisterZoomDocumentScriptAsync(core);
+                StorageFile playbackScript = await Windows.ApplicationModel.Package.Current.InstalledLocation
+                    .GetFileAsync("PlaybackState.js");
+                await core.AddScriptToExecuteOnDocumentCreatedAsync(await FileIO.ReadTextAsync(playbackScript));
+
+                if (_resourcesReleased)
+                {
+                    return;
+                }
+
                 core.NewWindowRequested += CoreWebView2_NewWindowRequested;
                 core.IsDocumentPlayingAudioChanged += CoreWebView2_IsDocumentPlayingAudioChanged;
                 core.IsMutedChanged += CoreWebView2_IsMutedChanged;
@@ -205,11 +225,13 @@ namespace YouTubeMusicGameBar
                 core.DownloadStarting += CoreWebView2_DownloadStarting;
                 core.PermissionRequested += CoreWebView2_PermissionRequested;
                 core.BasicAuthenticationRequested += CoreWebView2_BasicAuthenticationRequested;
-                _webViewEventsSubscribed = true;
+                _configuredCore = core;
             }
 
-            UpdateWebViewMemoryUsageTarget(_gameBarWidget == null || _gameBarWidget.Visible);
+            UpdateWebViewMemoryUsageTarget(IsWidgetVisible());
             UpdateOriginIndicator();
+            // Never leave an earlier exporter's timer running against a stale core.
+            _remoteArtworkExport?.Dispose();
             _remoteArtworkExport = new RemoteArtworkExport(core);
             // WebView2 already owns the real Windows media session, including song
             // metadata, artwork and media-key handlers. Do not register a second SMTC.
@@ -312,7 +334,7 @@ namespace YouTubeMusicGameBar
 
             if (!_resourcesReleased)
             {
-                UpdateWebViewMemoryUsageTarget(_gameBarWidget == null || _gameBarWidget.Visible);
+                UpdateWebViewMemoryUsageTarget(IsWidgetVisible());
             }
         }
 
@@ -662,18 +684,61 @@ namespace YouTubeMusicGameBar
         private void MusicWebView_CoreProcessFailed(WebView2 sender, CoreWebView2ProcessFailedEventArgs args)
         {
             DebugLog.Write("WebView2 process failure: {0}, reason={1}", args.ProcessFailedKind, args.Reason);
-            PlaybackDiagnostics.Write("browser-process-failed; kind=" + args.ProcessFailedKind + "; reason=" + args.Reason);
-            if (args.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited ||
-                args.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessExited)
+            PlaybackDiagnostics.Write(
+                "browser-process-failed; kind=" + args.ProcessFailedKind +
+                "; reason=" + args.Reason + DescribeFailedProcess(args));
+
+            switch (args.ProcessFailedKind)
             {
-                _playbackPolicy.Reset();
-                _lastReportedPlaybackActive = null;
-                UpdatePlaybackActivity();
+                case CoreWebView2ProcessFailedKind.BrowserProcessExited:
+                    // The whole CoreWebView2 is unusable. Try again must create and
+                    // fully configure a replacement rather than reload this one.
+                    _isInitialized = false;
+                    _remoteArtworkExport?.Dispose();
+                    _remoteArtworkExport = null;
+                    ResetPlaybackActivity();
+                    break;
+                case CoreWebView2ProcessFailedKind.RenderProcessExited:
+                    ResetPlaybackActivity();
+                    break;
+                case CoreWebView2ProcessFailedKind.RenderProcessUnresponsive:
+                    break;
+                default:
+                    // GPU, utility, sandbox-helper and iframe-only renderer exits are
+                    // restarted by the runtime while the page (and its audio) carries
+                    // on, so covering the page with an error would only hide a
+                    // working player. The failure is still logged above.
+                    return;
             }
+
             SetNavigationBusy(false);
+            UpdateNavigationButtons();
             ShowError(
                 "The YouTube Music browser process stopped",
                 "Select Try again to restart the page. If this continues, repair Microsoft Edge WebView2 Runtime.");
+        }
+
+        private static string DescribeFailedProcess(CoreWebView2ProcessFailedEventArgs args)
+        {
+            try
+            {
+                // Process descriptions are Chromium names such as "Audio Service";
+                // they carry no page or user data.
+                return "; exit=" + args.ExitCode +
+                    "; process=" + (string.IsNullOrEmpty(args.ProcessDescription) ? "unknown" : args.ProcessDescription);
+            }
+            catch (Exception)
+            {
+                // Older runtimes may not expose these properties.
+                return "";
+            }
+        }
+
+        private void ResetPlaybackActivity()
+        {
+            _playbackPolicy.Reset();
+            _lastReportedPlaybackActive = null;
+            UpdatePlaybackActivity();
         }
 
         private void CoreWebView2_NewWindowRequested(CoreWebView2 sender, CoreWebView2NewWindowRequestedEventArgs args)
@@ -735,9 +800,7 @@ namespace YouTubeMusicGameBar
             {
                 // A replaced document must not retain the previous page's activity.
                 // Same-document track changes deliberately do not take this path.
-                _playbackPolicy.Reset();
-                _lastReportedPlaybackActive = null;
-                UpdatePlaybackActivity();
+                ResetPlaybackActivity();
             }
             UpdateOriginIndicator();
         }
@@ -1168,12 +1231,75 @@ namespace YouTubeMusicGameBar
                 return;
             }
 
-            _gameBarWidget.VisibleChanged -= GameBarWidget_VisibleChanged;
-            _gameBarWidget.PinnedChanged -= GameBarWidget_PinnedChanged;
-            _gameBarWidget.WindowBoundsChanged -= GameBarWidget_WindowBoundsChanged;
-            _gameBarWidget.GameBarDisplayModeChanged -= GameBarWidget_DisplayModeChanged;
-            _gameBarWidget.CompactModeEnabledChanged -= GameBarWidget_CompactModeEnabledChanged;
-            _widgetEventsSubscribed = false;
+            try
+            {
+                _gameBarWidget.VisibleChanged -= GameBarWidget_VisibleChanged;
+                _gameBarWidget.PinnedChanged -= GameBarWidget_PinnedChanged;
+                _gameBarWidget.WindowBoundsChanged -= GameBarWidget_WindowBoundsChanged;
+                _gameBarWidget.GameBarDisplayModeChanged -= GameBarWidget_DisplayModeChanged;
+                _gameBarWidget.CompactModeEnabledChanged -= GameBarWidget_CompactModeEnabledChanged;
+            }
+            catch (Exception exception)
+            {
+                // Game Bar runs in another process. If it has already gone away,
+                // cleanup must still reach the WebView2 shutdown below.
+                DebugLog.Write("Could not unsubscribe Game Bar events: {0}", exception);
+            }
+            finally
+            {
+                _widgetEventsSubscribed = false;
+            }
+        }
+
+        private void DetachCoreWebViewEvents()
+        {
+            CoreWebView2 core = _configuredCore;
+            _configuredCore = null;
+            if (core == null)
+            {
+                return;
+            }
+
+            try
+            {
+                core.NewWindowRequested -= CoreWebView2_NewWindowRequested;
+                core.IsDocumentPlayingAudioChanged -= CoreWebView2_IsDocumentPlayingAudioChanged;
+                core.IsMutedChanged -= CoreWebView2_IsMutedChanged;
+                core.WebMessageReceived -= CoreWebView2_WebMessageReceived;
+                core.SourceChanged -= CoreWebView2_SourceChanged;
+                core.ServerCertificateErrorDetected -= CoreWebView2_ServerCertificateErrorDetected;
+                core.DownloadStarting -= CoreWebView2_DownloadStarting;
+                core.PermissionRequested -= CoreWebView2_PermissionRequested;
+                core.BasicAuthenticationRequested -= CoreWebView2_BasicAuthenticationRequested;
+            }
+            catch (Exception exception)
+            {
+                // A core whose browser process exited can reject calls. It no
+                // longer raises events either, so there is nothing left to undo.
+                DebugLog.Write("Could not detach CoreWebView2 events: {0}", exception);
+            }
+        }
+
+        private bool IsWidgetVisible()
+        {
+            XboxGameBarWidget widget = _gameBarWidget;
+            if (widget == null)
+            {
+                return true;
+            }
+
+            try
+            {
+                return widget.Visible;
+            }
+            catch (Exception exception)
+            {
+                // Game Bar is a separate process that can restart. Treat an
+                // unreadable state as visible: that keeps the normal memory target
+                // rather than letting a timer or browser callback crash the widget.
+                PlaybackDiagnostics.Write("widget-state-read-failed; hr=" + exception.HResult);
+                return true;
+            }
         }
 
         internal void ReleaseResources(string reason)
@@ -1194,21 +1320,7 @@ namespace YouTubeMusicGameBar
 
             Loaded -= MainWidget_Loaded;
             UnsubscribeFromWidgetEvents();
-
-            CoreWebView2 core = MusicWebView.CoreWebView2;
-            if (core != null && _webViewEventsSubscribed)
-            {
-                core.NewWindowRequested -= CoreWebView2_NewWindowRequested;
-                core.IsDocumentPlayingAudioChanged -= CoreWebView2_IsDocumentPlayingAudioChanged;
-                core.IsMutedChanged -= CoreWebView2_IsMutedChanged;
-                core.WebMessageReceived -= CoreWebView2_WebMessageReceived;
-                core.SourceChanged -= CoreWebView2_SourceChanged;
-                core.ServerCertificateErrorDetected -= CoreWebView2_ServerCertificateErrorDetected;
-                core.DownloadStarting -= CoreWebView2_DownloadStarting;
-                core.PermissionRequested -= CoreWebView2_PermissionRequested;
-                core.BasicAuthenticationRequested -= CoreWebView2_BasicAuthenticationRequested;
-                _webViewEventsSubscribed = false;
-            }
+            DetachCoreWebViewEvents();
 
             MusicWebView.CoreProcessFailed -= MusicWebView_CoreProcessFailed;
             MusicWebView.CoreWebView2Initialized -= MusicWebView_CoreWebView2Initialized;
@@ -1263,14 +1375,24 @@ namespace YouTubeMusicGameBar
                 // Game Bar callbacks need not arrive on the WebView's UI thread.
                 await Dispatcher.RunAsync(Windows.UI.Core.CoreDispatcherPriority.Normal, () =>
                 {
-                    if (_resourcesReleased || _gameBarWidget == null)
+                    // CoreDispatcher does not hand exceptions from this callback
+                    // back to the awaiting caller; one that escapes here would end
+                    // the whole widget process, so catch it inside the callback.
+                    try
                     {
-                        return;
+                        if (_resourcesReleased || _gameBarWidget == null)
+                        {
+                            return;
+                        }
+                        PlaybackDiagnostics.Write("widget-visible=" + IsWidgetVisible());
+                        UpdatePlaybackActivity();
+                        EnsureWebViewAudioOutputEnabled(MusicWebView.CoreWebView2, "Game Bar state change");
+                        RequestPlaybackState();
                     }
-                    PlaybackDiagnostics.Write("widget-visible=" + _gameBarWidget.Visible);
-                    UpdatePlaybackActivity();
-                    EnsureWebViewAudioOutputEnabled(MusicWebView.CoreWebView2, "Game Bar state change");
-                    RequestPlaybackState();
+                    catch (Exception exception)
+                    {
+                        PlaybackDiagnostics.Write("widget-state-refresh-failed; hr=" + exception.HResult);
+                    }
                 });
             }
             catch (Exception exception)
@@ -1299,9 +1421,28 @@ namespace YouTubeMusicGameBar
 
         private async void GameBarWidget_CompactModeEnabledChanged(XboxGameBarWidget sender, object args)
         {
-            await Dispatcher.RunAsync(
-                Windows.UI.Core.CoreDispatcherPriority.Normal,
-                () => ConfigureWidgetSizing(sender));
+            try
+            {
+                await Dispatcher.RunAsync(Windows.UI.Core.CoreDispatcherPriority.Normal, () =>
+                {
+                    // Catch inside the callback: see RefreshPlaybackFromGameBar.
+                    try
+                    {
+                        if (!_resourcesReleased)
+                        {
+                            ConfigureWidgetSizing(sender);
+                        }
+                    }
+                    catch (Exception exception)
+                    {
+                        PlaybackDiagnostics.Write("widget-sizing-failed; hr=" + exception.HResult);
+                    }
+                });
+            }
+            catch (Exception exception)
+            {
+                PlaybackDiagnostics.Write("widget-sizing-failed; hr=" + exception.HResult);
+            }
         }
     }
 }
