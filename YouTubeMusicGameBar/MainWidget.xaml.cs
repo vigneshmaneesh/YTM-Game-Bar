@@ -78,6 +78,37 @@ namespace YouTubeMusicGameBar
         private readonly System.Diagnostics.Stopwatch _playbackClock = System.Diagnostics.Stopwatch.StartNew();
         private readonly DispatcherTimer _playbackIdleTimer = new DispatcherTimer();
 
+        // Now-playing notification. A short settle delay means skipping through
+        // several songs produces one notification for the song that stays.
+        private static readonly TimeSpan NowPlayingSettleDelay = TimeSpan.FromSeconds(2);
+        private readonly NowPlayingTracker _nowPlayingTracker = new NowPlayingTracker();
+        private readonly DispatcherTimer _nowPlayingTimer = new DispatcherTimer { Interval = NowPlayingSettleDelay };
+        private XboxGameBarWidgetNotificationManager _notificationManager;
+        private bool _nowPlayingFailureLogged;
+        private string _pendingNowPlayingTitle;
+        private string _pendingNowPlayingArtist;
+        private Uri _pendingNowPlayingArtwork;
+
+        // Home-menu navigation. YouTube Music normally switches pages in place;
+        // if the page has not changed after this delay, the full-page fallback
+        // is offered instead. The address changes only once the new page's data
+        // has arrived (0.15-1 s on a normal connection), so the delay is generous
+        // and a late in-page switch still withdraws the fallback (see
+        // _quickLinkConfirmationSource).
+        private static readonly TimeSpan QuickLinkFallbackDelay = TimeSpan.FromSeconds(5);
+        private readonly DispatcherTimer _quickLinkFallbackTimer = new DispatcherTimer { Interval = QuickLinkFallbackDelay };
+        private QuickLink _pendingQuickLink;
+        private string _quickLinkSourceAtDispatch;
+
+        // The action the "this will stop the music" confirmation is holding;
+        // non-null exactly while that confirmation is open.
+        private Action _pendingStopMusicAction;
+
+        // Set while the open confirmation is a quick-link fallback: the page
+        // address it was raised for. If YouTube Music switches pages in place
+        // after all, the confirmation is withdrawn.
+        private string _quickLinkConfirmationSource;
+
         public MainWidget()
         {
             InitializeComponent();
@@ -87,6 +118,8 @@ namespace YouTubeMusicGameBar
             UpdateZoomControlState();
             Loaded += MainWidget_Loaded;
             _playbackIdleTimer.Tick += PlaybackIdleTimer_Tick;
+            _nowPlayingTimer.Tick += NowPlayingTimer_Tick;
+            _quickLinkFallbackTimer.Tick += QuickLinkFallbackTimer_Tick;
             DeleteLegacyArtworkSnapshot();
         }
 
@@ -267,8 +300,10 @@ namespace YouTubeMusicGameBar
 
         private void CoreWebView2_WebMessageReceived(CoreWebView2 sender, CoreWebView2WebMessageReceivedEventArgs args)
         {
-            // Only the top-level music site may influence the playback lifetime.
-            // This bridge carries one boolean: no credentials, URLs or metadata.
+            // Only the top-level music site may use this bridge. It carries the
+            // playing state and, for the now-playing notification, the current
+            // title, artist and artwork address. No credentials, and nothing is
+            // written to disk.
             if (_resourcesReleased || !MusicOrigin.IsMusicOrigin(args.Source) || !MusicOrigin.IsMusicOrigin(sender.Source))
             {
                 return;
@@ -278,8 +313,19 @@ namespace YouTubeMusicGameBar
             {
                 string message = args.WebMessageAsJson;
                 JsonObject state;
-                if (message.Length > 256 || !JsonObject.TryParse(message, out state) ||
-                    state.GetNamedString("type", "") != "ytm-playback-state" ||
+                if (message.Length > 4096 || !JsonObject.TryParse(message, out state))
+                {
+                    return;
+                }
+
+                string type = state.GetNamedString("type", "");
+                if (type == "ytm-now-playing")
+                {
+                    QueueNowPlayingNotification(state);
+                    return;
+                }
+
+                if (type != "ytm-playback-state" ||
                     !state.ContainsKey("active") || state["active"].ValueType != JsonValueType.Boolean)
                 {
                     return;
@@ -298,6 +344,116 @@ namespace YouTubeMusicGameBar
             {
                 DebugLog.Write("Ignored invalid playback-state message: {0}", exception.HResult);
             }
+        }
+
+        private void QueueNowPlayingNotification(JsonObject notice)
+        {
+            string title = ReadJsonString(notice, "title");
+            string artist = ReadJsonString(notice, "artist");
+            if (!_nowPlayingTracker.IsNewTrack(title, artist))
+            {
+                return;
+            }
+
+            // A song that starts while the player is on screen needs no
+            // notification. Remembering it as seen still stops it from being
+            // announced later, when the overlay closes.
+            if (IsWidgetVisible())
+            {
+                _nowPlayingTimer.Stop();
+                _pendingNowPlayingTitle = null;
+                return;
+            }
+
+            _pendingNowPlayingTitle = NowPlayingTracker.CleanText(title);
+            _pendingNowPlayingArtist = NowPlayingTracker.CleanText(artist);
+            _pendingNowPlayingArtwork = NowPlayingTracker.SafeArtworkUri(ReadJsonString(notice, "artwork"));
+            _nowPlayingTimer.Stop();
+            _nowPlayingTimer.Start();
+        }
+
+        private static string ReadJsonString(JsonObject value, string name)
+        {
+            IJsonValue item;
+            return value.TryGetValue(name, out item) && item.ValueType == JsonValueType.String
+                ? item.GetString()
+                : string.Empty;
+        }
+
+        private async void NowPlayingTimer_Tick(object sender, object args)
+        {
+            _nowPlayingTimer.Stop();
+            string title = _pendingNowPlayingTitle;
+            string artist = _pendingNowPlayingArtist;
+            Uri artwork = _pendingNowPlayingArtwork;
+            _pendingNowPlayingTitle = null;
+            _pendingNowPlayingArtist = null;
+            _pendingNowPlayingArtwork = null;
+
+            try
+            {
+                // Rechecked after the settle delay: the user may have opened Game
+                // Bar in the meantime, which already shows the song.
+                if (_resourcesReleased || string.IsNullOrEmpty(title) || _gameBarWidget == null || IsWidgetVisible())
+                {
+                    return;
+                }
+
+                if (_notificationManager == null)
+                {
+                    _notificationManager = new XboxGameBarWidgetNotificationManager(_gameBarWidget);
+                }
+
+                // Game Bar's own per-widget notification switch decides; the
+                // widget adds no setting of its own.
+                if (_notificationManager.Setting != XboxGameBarWidgetNotificationSetting.Enabled)
+                {
+                    return;
+                }
+
+                XboxGameBarWidgetNotificationShowResult result =
+                    await _notificationManager.TryShowAsync(BuildNowPlayingNotification(title, artist, artwork));
+                if (result == XboxGameBarWidgetNotificationShowResult.Error && artwork != null && !_resourcesReleased &&
+                    _notificationManager != null)
+                {
+                    // Game Bar downloads the artwork itself. If that is what
+                    // failed, the song is still worth announcing without it.
+                    result = await _notificationManager.TryShowAsync(BuildNowPlayingNotification(title, artist, null));
+                }
+
+                // The result goes to the debug log only: writing a diagnostics
+                // line for every song would be a disk write on every track change.
+                DebugLog.Write("Now-playing notification: {0}", result);
+            }
+            catch (Exception exception)
+            {
+                // Start fresh with the next song in case Game Bar restarted. The
+                // on-disk diagnostics line is written once per widget session, so
+                // a lasting failure never means a disk write on every song.
+                _notificationManager = null;
+                DebugLog.Write("Now-playing notification failed: {0}", exception.HResult);
+                if (!_nowPlayingFailureLogged)
+                {
+                    _nowPlayingFailureLogged = true;
+                    PlaybackDiagnostics.Write("now-playing-notification-failed; hr=" + exception.HResult);
+                }
+            }
+        }
+
+        private static XboxGameBarWidgetNotification BuildNowPlayingNotification(string title, string artist, Uri artwork)
+        {
+            XboxGameBarWidgetNotificationBuilder builder = new XboxGameBarWidgetNotificationBuilder(title);
+            if (!string.IsNullOrEmpty(artist))
+            {
+                builder = builder.Content(artist);
+            }
+
+            if (artwork != null)
+            {
+                builder = builder.PrimaryImageFromUri(artwork, XboxGameBarWidgetNotificationImageCrop.Default);
+            }
+
+            return builder.BuildNotification();
         }
 
         private void RequestPlaybackState()
@@ -856,6 +1012,25 @@ namespace YouTubeMusicGameBar
                 // Same-document track changes deliberately do not take this path.
                 ResetPlaybackActivity();
             }
+
+            // Any page change after an in-page quick-link request means
+            // YouTube Music handled it, so no full-page fallback is needed.
+            if (_pendingQuickLink != null &&
+                !string.Equals(sender.Source, _quickLinkSourceAtDispatch, StringComparison.Ordinal))
+            {
+                CancelQuickLinkFallback();
+            }
+
+            // A slow in-page switch can land after the fallback already asked
+            // to reload. The page is there now, so withdraw that question.
+            if (_quickLinkConfirmationSource != null &&
+                !string.Equals(sender.Source, _quickLinkConfirmationSource, StringComparison.Ordinal))
+            {
+                _pendingStopMusicAction = null;
+                _quickLinkConfirmationSource = null;
+                StopMusicFlyout.Hide();
+            }
+
             UpdateOriginIndicator();
         }
 
@@ -977,18 +1152,183 @@ namespace YouTubeMusicGameBar
 
         private void RefreshButton_Click(object sender, RoutedEventArgs args)
         {
-            if (_isInitialized)
+            if (!_isInitialized)
             {
-                MusicWebView.Reload();
+                return;
+            }
+
+            RunUnlessItStopsMusic(
+                "Refreshing reloads YouTube Music and stops the song that is playing.",
+                RefreshButton,
+                () =>
+                {
+                    if (_isInitialized)
+                    {
+                        MusicWebView.Reload();
+                    }
+                });
+        }
+
+        private async void QuickLinkMenuItem_Click(object sender, RoutedEventArgs args)
+        {
+            MenuFlyoutItem menuItem = sender as MenuFlyoutItem;
+            QuickLink link = QuickLinks.Find(menuItem == null ? null : menuItem.Tag as string);
+            CoreWebView2 core = MusicWebView.CoreWebView2;
+            if (link == null || !_isInitialized || core == null)
+            {
+                return;
+            }
+
+            CancelQuickLinkFallback();
+            string source = core.Source;
+            if (MusicOrigin.IsMusicOrigin(source))
+            {
+                try
+                {
+                    // In-page navigation, the same request YouTube Music's own
+                    // menu makes, keeps the current song playing.
+                    string result = await core.ExecuteScriptAsync(link.BuildInPageNavigationScript());
+                    if (result == "true" && !_resourcesReleased)
+                    {
+                        if (!link.IsShowing(source))
+                        {
+                            _pendingQuickLink = link;
+                            _quickLinkSourceAtDispatch = source;
+                            _quickLinkFallbackTimer.Start();
+                        }
+
+                        return;
+                    }
+                }
+                catch (Exception exception)
+                {
+                    DebugLog.Write("In-page navigation failed: {0}", exception.HResult);
+                }
+            }
+
+            if (!_resourcesReleased)
+            {
+                NavigateToQuickLink(link);
             }
         }
 
-        private void HomeButton_Click(object sender, RoutedEventArgs args)
+        private void QuickLinkFallbackTimer_Tick(object sender, object args)
         {
-            if (_isInitialized)
+            QuickLink link = _pendingQuickLink;
+            string sourceAtDispatch = _quickLinkSourceAtDispatch;
+            CancelQuickLinkFallback();
+            CoreWebView2 core = MusicWebView.CoreWebView2;
+            if (link == null || _resourcesReleased || !_isInitialized || core == null ||
+                !string.Equals(core.Source, sourceAtDispatch, StringComparison.Ordinal))
             {
-                MusicWebView.Source = YouTubeMusicHome;
+                return;
             }
+
+            DebugLog.Write("In-page navigation to {0} did not happen; offering a full navigation.", link.Tag);
+            NavigateToQuickLink(link, sourceAtDispatch);
+        }
+
+        private void CancelQuickLinkFallback()
+        {
+            _quickLinkFallbackTimer.Stop();
+            _pendingQuickLink = null;
+            _quickLinkSourceAtDispatch = null;
+        }
+
+        // sourceAtDispatch is set for the fallback after an in-page attempt: the
+        // full navigation then only happens if the page is still where it was.
+        private void NavigateToQuickLink(QuickLink link, string sourceAtDispatch = null)
+        {
+            bool asked = RunUnlessItStopsMusic(
+                "Opening " + link.Name + " needs a full page load, which stops the song that is playing.",
+                HomeButton,
+                () =>
+                {
+                    CoreWebView2 core = MusicWebView.CoreWebView2;
+                    if (!_isInitialized || core == null ||
+                        (sourceAtDispatch != null && !string.Equals(core.Source, sourceAtDispatch, StringComparison.Ordinal)))
+                    {
+                        return;
+                    }
+
+                    core.Navigate(link.FallbackUri.AbsoluteUri);
+                });
+            if (asked && sourceAtDispatch != null)
+            {
+                _quickLinkConfirmationSource = sourceAtDispatch;
+            }
+        }
+
+        // Runs an action that replaces the page. While music is playing it asks
+        // first, because a new page always ends the current song. Returns true
+        // when it opened the confirmation instead of running the action.
+        private bool RunUnlessItStopsMusic(string message, FrameworkElement anchor, Action action)
+        {
+            if (_lastReportedPlaybackActive != true)
+            {
+                action();
+                return false;
+            }
+
+            if (_pendingStopMusicAction != null && StopMusicFlyout.IsOpen)
+            {
+                // One question at a time. The open confirmation keeps the action
+                // and the message it was opened with; this request is dropped,
+                // which leaves the music playing. A stale action whose flyout
+                // never opened is simply replaced below.
+                return false;
+            }
+
+            if (Toolbar.Visibility != Visibility.Visible)
+            {
+                // The anchor buttons live on the toolbar. With it hidden (only a
+                // delayed quick-link fallback can get here) there is nowhere to
+                // ask, so do nothing: the music keeps playing.
+                return false;
+            }
+
+            _pendingStopMusicAction = action;
+            _quickLinkConfirmationSource = null;
+            StopMusicMessage.Text = message;
+            try
+            {
+                StopMusicFlyout.ShowAt(anchor);
+                return true;
+            }
+            catch (Exception exception)
+            {
+                // A flyout cannot open on an element that is not in the visual
+                // tree. Doing nothing is the safe outcome: the music keeps playing.
+                _pendingStopMusicAction = null;
+                DebugLog.Write("Could not show the stop-music confirmation: {0}", exception.HResult);
+                return false;
+            }
+        }
+
+        private void StopMusicConfirmButton_Click(object sender, RoutedEventArgs args)
+        {
+            Action action = _pendingStopMusicAction;
+            _pendingStopMusicAction = null;
+            _quickLinkConfirmationSource = null;
+            StopMusicFlyout.Hide();
+            if (action != null && !_resourcesReleased)
+            {
+                action();
+            }
+        }
+
+        private void StopMusicCancelButton_Click(object sender, RoutedEventArgs args)
+        {
+            _pendingStopMusicAction = null;
+            _quickLinkConfirmationSource = null;
+            StopMusicFlyout.Hide();
+        }
+
+        private void StopMusicFlyout_Closed(object sender, object args)
+        {
+            // Light dismiss (Escape, clicking elsewhere) counts as "keep playing".
+            _pendingStopMusicAction = null;
+            _quickLinkConfirmationSource = null;
         }
 
         private async void RetryButton_Click(object sender, RoutedEventArgs args)
@@ -1091,19 +1431,45 @@ namespace YouTubeMusicGameBar
             }
 
             bool requestedMobileMode = requestedMode == MobileUserAgentPreference;
-            bool changed = requestedMobileMode != _useMobileUserAgent;
-            _useMobileUserAgent = requestedMobileMode;
-            UpdateUserAgentMenuState();
-            SaveUserAgentPreference();
-
-            if (!changed || !_isInitialized || MusicWebView.CoreWebView2 == null)
+            if (requestedMobileMode == _useMobileUserAgent)
             {
+                // A toggle item flips its own check mark when clicked; put it back.
+                UpdateUserAgentMenuState();
                 return;
             }
 
-            ApplyUserAgent(MusicWebView.CoreWebView2);
-            SetNavigationBusy(true);
-            MusicWebView.Reload();
+            if (!_isInitialized || MusicWebView.CoreWebView2 == null)
+            {
+                // Nothing loaded yet, so nothing can stop: just remember the choice.
+                SetUserAgentMode(requestedMobileMode);
+                return;
+            }
+
+            // Until the user decides, the menus keep showing the current layout.
+            UpdateUserAgentMenuState();
+            FrameworkElement anchor = UserAgentButton.Visibility == Visibility.Visible
+                ? (FrameworkElement)UserAgentButton
+                : MoreButton;
+            RunUnlessItStopsMusic(
+                "Switching the layout reloads YouTube Music and stops the song that is playing.",
+                anchor,
+                () =>
+                {
+                    SetUserAgentMode(requestedMobileMode);
+                    if (_isInitialized && MusicWebView.CoreWebView2 != null)
+                    {
+                        ApplyUserAgent(MusicWebView.CoreWebView2);
+                        SetNavigationBusy(true);
+                        MusicWebView.Reload();
+                    }
+                });
+        }
+
+        private void SetUserAgentMode(bool useMobileUserAgent)
+        {
+            _useMobileUserAgent = useMobileUserAgent;
+            UpdateUserAgentMenuState();
+            SaveUserAgentPreference();
         }
 
         private async void ZoomOutButton_Click(object sender, RoutedEventArgs args)
@@ -1369,6 +1735,14 @@ namespace YouTubeMusicGameBar
             _playbackPolicy.Reset();
             UpdatePlaybackActivity();
             _playbackIdleTimer.Tick -= PlaybackIdleTimer_Tick;
+            _nowPlayingTimer.Stop();
+            _nowPlayingTimer.Tick -= NowPlayingTimer_Tick;
+            _pendingNowPlayingTitle = null;
+            _notificationManager = null;
+            CancelQuickLinkFallback();
+            _quickLinkFallbackTimer.Tick -= QuickLinkFallbackTimer_Tick;
+            _pendingStopMusicAction = null;
+            _quickLinkConfirmationSource = null;
 
             Loaded -= MainWidget_Loaded;
             UnsubscribeFromWidgetEvents();

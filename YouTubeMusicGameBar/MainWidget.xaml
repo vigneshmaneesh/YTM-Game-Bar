@@ -31,6 +31,24 @@
         x:Name="RootGrid"
         Background="#111111"
         SizeChanged="RootGrid_SizeChanged">
+        <!-- Shown by RunUnlessItStopsMusic before Refresh, a layout switch or a
+             full-page quick link would reload the page while a song is playing.
+             Dismissing it any other way keeps the music playing. -->
+        <FlyoutBase.AttachedFlyout>
+            <Flyout x:Name="StopMusicFlyout" Closed="StopMusicFlyout_Closed" Placement="Bottom">
+                <StackPanel MaxWidth="280" Spacing="12">
+                    <TextBlock x:Name="StopMusicMessage" TextWrapping="Wrap" />
+                    <StackPanel HorizontalAlignment="Right" Orientation="Horizontal" Spacing="8">
+                        <Button Click="StopMusicCancelButton_Click" Content="Keep playing" />
+                        <Button
+                            Click="StopMusicConfirmButton_Click"
+                            Content="Reload anyway"
+                            Style="{StaticResource AccentButtonStyle}" />
+                    </StackPanel>
+                </StackPanel>
+            </Flyout>
+        </FlyoutBase.AttachedFlyout>
+
         <!-- The full toolbar needs roughly 460 epx but the widget can be made as
              narrow as 240 epx. Below the threshold the wide-only commands move
              into the More menu so Hide toolbar and navigation never get clipped.
@@ -114,14 +132,39 @@
                     ToolTipService.ToolTip="Refresh">
                     <FontIcon FontFamily="Segoe MDL2 Assets" Glyph="&#xE72C;" />
                 </Button>
+                <!-- Quick links. YouTube Music switches these pages in place, so a
+                     playing song keeps playing; see QuickLinks.cs. -->
                 <Button
                     x:Name="HomeButton"
                     Grid.Column="3"
-                    AutomationProperties.Name="YouTube Music home"
-                    Click="HomeButton_Click"
+                    AutomationProperties.Name="Go to"
                     Style="{StaticResource ToolbarButtonStyle}"
-                    ToolTipService.ToolTip="YouTube Music home">
+                    ToolTipService.ToolTip="Go to Home, Explore, Library or Liked music">
                     <FontIcon FontFamily="Segoe MDL2 Assets" Glyph="&#xE80F;" />
+                    <Button.Flyout>
+                        <MenuFlyout Placement="BottomEdgeAlignedLeft">
+                            <MenuFlyoutItem Click="QuickLinkMenuItem_Click" Tag="home" Text="Home">
+                                <MenuFlyoutItem.Icon>
+                                    <FontIcon FontFamily="Segoe MDL2 Assets" Glyph="&#xE80F;" />
+                                </MenuFlyoutItem.Icon>
+                            </MenuFlyoutItem>
+                            <MenuFlyoutItem Click="QuickLinkMenuItem_Click" Tag="explore" Text="Explore">
+                                <MenuFlyoutItem.Icon>
+                                    <FontIcon FontFamily="Segoe MDL2 Assets" Glyph="&#xE774;" />
+                                </MenuFlyoutItem.Icon>
+                            </MenuFlyoutItem>
+                            <MenuFlyoutItem Click="QuickLinkMenuItem_Click" Tag="library" Text="Library">
+                                <MenuFlyoutItem.Icon>
+                                    <FontIcon FontFamily="Segoe MDL2 Assets" Glyph="&#xE8F1;" />
+                                </MenuFlyoutItem.Icon>
+                            </MenuFlyoutItem>
+                            <MenuFlyoutItem Click="QuickLinkMenuItem_Click" Tag="liked" Text="Liked music">
+                                <MenuFlyoutItem.Icon>
+                                    <FontIcon FontFamily="Segoe MDL2 Assets" Glyph="&#xE8E1;" />
+                                </MenuFlyoutItem.Icon>
+                            </MenuFlyoutItem>
+                        </MenuFlyout>
+                    </Button.Flyout>
                 </Button>
 
                 <!-- One Grid for the off-site warning, the site label and the

@@ -16,7 +16,8 @@ YouTube Music Game Bar is a genuine Xbox Game Bar UWP widget. It hosts the offic
 - WebView2 requests its low-memory target only while hidden and idle; visible, playing and buffering sessions use the normal target
 - One Windows media session, owned by WebView2/YouTube Music, with the actual song, artwork and media-key controls; no separate generic host card
 - Background-media capability plus a playback-scoped `XboxGameBarWidgetActivity` to keep Game Bar running during long listening sessions, including while its overlay is hidden
-- Compact native Back, Forward, Refresh, and Home toolbar that can be collapsed
+- Compact native Back, Forward, Refresh, and Go to (Home, Explore, Library, Liked music) toolbar that can be collapsed
+- An optional Game Bar notification with the song and artist when a new track starts while Game Bar is closed
 - Only the `internetClient` and `backgroundMediaPlayback` capabilities
 - A registered Start-menu identity lets Windows label the system media card correctly; selecting it forwards directly to the Game Bar widget
 
@@ -151,6 +152,12 @@ After installing the Release package, close and reopen the widget to remove the 
 - Unhandled exceptions that reach the widget's UI thread are now written to `crash-diagnostics.log`, so most unexpected stops leave a trace. Native crashes and exceptions on background threads can still end the widget without an entry, so an empty log does not rule out a crash.
 - The error screen now appears only when the browser, the page renderer or the page itself stops working. GPU, audio/utility and iframe process restarts, which the runtime recovers from by itself, are logged without covering a working player.
 
+## Changes in 1.6.5.0
+
+- **Now-playing notification.** When a new song starts while Game Bar is closed, a Game Bar notification shows its title, artist and cover. It appears once per song, after the song has played for two seconds, so skipping through several songs shows only the one you stay on. It never appears while the widget is on screen (open or pinned), and never for ads. Turn it off with Game Bar's own notification setting for this widget; Windows quiet hours and Game Bar's full-screen setting also apply.
+- **Go to menu.** The Home button now opens a menu with Home, Explore, Library and Liked music. These pages open inside the current YouTube Music page, the way its own menu does, so the song keeps playing.
+- **No accidental music stops.** Refresh and the Mobile/Desktop layout switch have to reload the page, which ends the song. While music is playing they now ask first (**Keep playing** or **Reload anyway**). A Go to page that cannot open in place falls back to a normal page load and asks the same way.
+
 ## Changes in 1.6.4.1
 
 - Removed the Remote Media Control artwork export that 1.6.3.0 added from that separate project. The widget no longer runs a script in the page every five seconds or rewrites `LocalState\remote-artwork.json`, and it deletes any leftover `remote-artwork.json`/`.tmp` snapshot on start. Remote Media Control falls back to the normal Windows thumbnail.
@@ -176,8 +183,9 @@ The initial size is 900 x 900. Desktop mode supports 240 x 300 through 1600 x 10
 4. **Resize:** Resize repeatedly; the page and current playback should remain loaded.
 5. **Pin:** Pin the widget, close the main overlay, and verify standard Game Bar pinned behavior.
 6. **Session:** Sign in where permitted, close the widget, reopen it, and verify cookies/site preferences persist.
-7. **Navigation:** Test Search, Home, Explore, Library, albums, artists, playlists, and playback.
-8. **Authentication:** Test Google sign-in. If Google rejects the embedded browser, the widget reports the failed sign-in and does not attempt a bypass.
+7. **Navigation:** Test Search, every Go to entry (Home, Explore, Library, Liked music), albums, artists, playlists, and playback. With a song playing, Go to should keep it playing, and Refresh or a layout switch should ask before stopping it.
+8. **Notification:** Play a playlist, close Game Bar and skip to the next song. One notification with the song and artist should appear after about two seconds. None should appear with Game Bar open, with the widget pinned, or during ads.
+9. **Authentication:** Test Google sign-in. If Google rejects the embedded browser, the widget reports the failed sign-in and does not attempt a bypass.
 
 ## Security and privacy behavior
 
@@ -189,9 +197,10 @@ The initial size is 900 x 900. Desktop mode supports 240 x 300 through 1600 x 10
 - Downloads are refused. The widget has no need to save files, so downloads are cancelled before the runtime's download UI appears.
 - Permission requests (clipboard read, notifications, and similar) are denied without prompting. Autoplay is left at the runtime default so playback still works. Microphone, camera, and location are additionally impossible because the package never declares those capabilities.
 - Native script dialogs are disabled, so a page cannot raise an `alert()`, `confirm()`, or `prompt()` box, and HTTP authentication prompts are cancelled.
+- The **Go to** menu runs one fixed script in the top `music.youtube.com` page, which asks YouTube Music's own router to open Home, Explore, Library or Liked music in place. The destinations are a fixed list in the app; nothing from the page chooses them, and the fallback full navigation only goes to those `https://music.youtube.com` addresses.
 - The toolbar's clipboard commands run in the host, not the page. Copy reads the current selection; paste inserts the clipboard text into the focused element through the DevTools protocol. Both act only when you choose the menu item, so page script is never granted clipboard access and no host object is exposed to make them work.
-- Host objects are disabled. Fixed document-start style helpers hide scrollbar artwork and apply the user-selected page zoom. A narrow playback observer reads media-element state only on `https://music.youtube.com` in the top frame and sends a boolean to the host; both the message source and current page origin are validated.
-- The app does not read or log cookies, passwords, headers, tokens, or the browser profile. The only page data it reads are the text you select when you choose **Copy selection** and the playing/paused state of media elements.
+- Host objects are disabled. Fixed document-start style helpers hide scrollbar artwork and apply the user-selected page zoom. A narrow playback observer reads media-element state only on `https://music.youtube.com` in the top frame and sends a boolean to the host; both the message source and current page origin are validated. When a song starts playing, the same observer sends the title, artist and cover address that the page already gives Windows' media controls, for the now-playing notification. The host cleans and length-limits that text, passes the cover to Game Bar only if it is an HTTPS address on YouTube's and Google's image hosts (`*.ytimg.com`, `*.googleusercontent.com`, `*.ggpht.com`), keeps it in memory only and never writes it to disk or a log.
+- The app does not read or log cookies, passwords, headers, tokens, or the browser profile. The only page data it reads are the text you select when you choose **Copy selection**, the playing/paused state of media elements, and the current song's title, artist and cover address for the now-playing notification.
 - The default UWP WebView2 user-data folder is retained to preserve allowed cookies, local storage, and preferences.
 - The **UA** menu selects Mobile or Desktop presentation and remembers the choice. Mobile reports an Android/Edge user-agent built from the installed WebView2 runtime's own Chrome/Edge major version (with a built-in fallback if that version cannot be read); Desktop restores WebView2's genuine default user-agent. Neither mode is used to bypass a Google sign-in rejection.
 
