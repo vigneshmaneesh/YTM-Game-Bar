@@ -36,7 +36,7 @@ The manifest's package-level proxy/stub registrations follow `Microsoft.Gaming.X
 - Windows 11, or Windows 10 version 2004 (build 19041) or later
 - Xbox Game Bar installed, updated, and enabled
 - Microsoft Edge WebView2 Evergreen Runtime
-- Visual Studio 2022 17.10 or later
+- Visual Studio 2022 (17.10+) or a later version such as Visual Studio 2026
 - In Visual Studio Installer, **WinUI application development** with **Universal Windows Platform tools** selected
 - Windows 11 SDK 10.0.22621.0
 - Developer Mode enabled in Windows when loose-file deploying
@@ -146,10 +146,14 @@ After installing the Release package, close and reopen the widget to remove the 
 
 ## Reliability fixes in 1.6.4.0
 
-- After the WebView2 browser process exits, **Try again** now sets up the replacement browser completely: its certificate, download, permission and popup rules, playback bridge and document scripts. Previously a replacement browser could run without those rules, and a second artwork-export timer could be left running.
+- After the WebView2 browser process exits, **Try again** now sets up the replacement browser completely: its certificate, download, permission and popup rules, playback bridge and document scripts. Previously a replacement browser could run without those rules.
 - Errors inside Game Bar visibility, compact-mode and resume callbacks are now caught and logged instead of being able to end the widget process. Reading Game Bar's visibility no longer crashes if Game Bar has restarted.
-- Release builds record any unhandled crash in `crash-diagnostics.log`, so an unexpected stop leaves a trace.
+- Unhandled exceptions that reach the widget's UI thread are now written to `crash-diagnostics.log`, so most unexpected stops leave a trace. Native crashes and exceptions on background threads can still end the widget without an entry, so an empty log does not rule out a crash.
 - The error screen now appears only when the browser, the page renderer or the page itself stops working. GPU, audio/utility and iframe process restarts, which the runtime recovers from by itself, are logged without covering a working player.
+- The toolbar adapts to narrow widgets. Below 480 epx the Size, UA, Zoom and Clipboard buttons fold into one **More** (…) menu with the same commands, and the site label shrinks first, so no button is cut off at the 240 epx minimum width. At the very narrowest sizes only the off-site warning icon (or the loading ring) remains of the site label.
+- Mobile mode now reports the Chrome/Edge version of the installed WebView2 runtime instead of a fixed, ageing one. If that version cannot be read, the previous built-in value is used.
+- New automated tests cover the Mobile user-agent builder and the `music.youtube.com` site check. `scripts\Test-Playback.ps1` runs them.
+- Removed the Remote Media Control artwork export that 1.6.3.0 added from that separate project. The widget no longer runs a script in the page every five seconds or rewrites `LocalState\remote-artwork.json`, and it deletes any leftover `remote-artwork.json`/`.tmp` snapshot on start. Remote Media Control falls back to the normal Windows thumbnail.
 
 ## Open in Xbox Game Bar
 
@@ -183,10 +187,10 @@ The initial size is 900 x 900. Desktop mode supports 240 x 300 through 1600 x 10
 - Permission requests (clipboard read, notifications, and similar) are denied without prompting. Autoplay is left at the runtime default so playback still works. Microphone, camera, and location are additionally impossible because the package never declares those capabilities.
 - Native script dialogs are disabled, so a page cannot raise an `alert()`, `confirm()`, or `prompt()` box, and HTTP authentication prompts are cancelled.
 - The toolbar's clipboard commands run in the host, not the page. Copy reads the current selection; paste inserts the clipboard text into the focused element through the DevTools protocol. Both act only when you choose the menu item, so page script is never granted clipboard access and no host object is exposed to make them work.
-- Host objects are disabled. Fixed document-start style helpers hide scrollbar artwork and apply the user-selected page zoom. A narrow playback observer reads media-element state only on `https://music.youtube.com` in the top frame and sends a boolean to the host; both the message source and current page origin are validated. Windows media commands remain handled by WebView2 and the site.
-- The app does not access or log cookies, passwords, headers, tokens, or browser data.
+- Host objects are disabled. Fixed document-start style helpers hide scrollbar artwork and apply the user-selected page zoom. A narrow playback observer reads media-element state only on `https://music.youtube.com` in the top frame and sends a boolean to the host; both the message source and current page origin are validated.
+- The app does not read or log cookies, passwords, headers, tokens, or the browser profile. The only page data it reads are the text you select when you choose **Copy selection** and the playing/paused state of media elements.
 - The default UWP WebView2 user-data folder is retained to preserve allowed cookies, local storage, and preferences.
-- The **UA** menu selects Mobile or Desktop presentation and remembers the choice. Mobile reports an Android/Edge user-agent; Desktop restores WebView2's genuine default user-agent. Neither mode is used to bypass a Google sign-in rejection.
+- The **UA** menu selects Mobile or Desktop presentation and remembers the choice. Mobile reports an Android/Edge user-agent built from the installed WebView2 runtime's own Chrome/Edge major version (with a built-in fallback if that version cannot be read); Desktop restores WebView2's genuine default user-agent. Neither mode is used to bypass a Google sign-in rejection.
 
 ## Troubleshooting
 
@@ -224,7 +228,7 @@ Google controls whether an account may sign in through an embedded browser. WebV
 
 Mobile mode overrides the browser user-agent to request YouTube Music's mobile web presentation; Desktop mode uses WebView2's genuine default value. The mobile override can change or break Google's web UI without notice and might make embedded Google sign-in less reliable. It is not a supported way to obtain the native Android YouTube Music application, and the widget does not attempt additional spoofing if authentication is refused.
 
-Only sign in to a package that you built from this reviewed source (or obtained from a publisher you trust). A WebView host is technically capable of being modified to inspect web content or browser data even though this implementation does neither. The persistent WebView2 profile stores Google session cookies and other site data in the app's per-user UWP data folder so the session can survive widget restarts.
+Only sign in to a package that you built from this reviewed source (or obtained from a publisher you trust). A WebView host is technically capable of being modified to inspect web content or browser data. This implementation reads only the narrow page data listed under **Security and privacy behavior** and never reads cookies, credentials, tokens or the browser profile. The persistent WebView2 profile stores Google session cookies and other site data in the app's per-user UWP data folder so the session can survive widget restarts.
 
 ### Ctrl+C and Ctrl+V do nothing in the page
 
@@ -258,9 +262,3 @@ and try again.
 - Popup-based flows are kept in the same view to prevent uncontrolled windows; a site flow that strictly requires a separate popup may not work.
 - Playback availability, ads, DRM, account entitlements, regional restrictions, and YouTube Premium behavior remain controlled by YouTube.
 - Full interaction with pinned widgets follows Xbox Game Bar's focus and click-through rules.
-
-## Original artwork handoff in 1.6.3.0
-
-Remote Media Control can use original artwork instead of Chromium's small Windows thumbnail. `RemoteArtworkExport.cs` reads `RemoteArtwork.js` every five seconds through the existing top-level YouTube Music WebView and atomically replaces one current-track snapshot in package-local `LocalState/remote-artwork.json`. The snapshot contains only the current title, artist, largest declared artwork URL and timestamp. It does not register a second Windows media session or alter playback handlers.
-
-The corresponding Remote Media Control bridge validates the source, current title/artist, timestamp and exact HTTPS image hostname before fetching the original image. Windows artwork is the fallback when the handoff is absent, stale or unavailable. No track search or catalogue service is involved. Close/reopen the widget after updating so the handoff becomes active.

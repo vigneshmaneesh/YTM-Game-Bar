@@ -1,5 +1,22 @@
 # YouTube Music Game Bar — detailed LLM handoff
 
+## Update — 9 December 2026
+
+Read this first; it supersedes conflicting facts in the snapshot below.
+
+- **New location:** the project moved to `D:\Users\vigne\Documents\Project\YTM Game Bar`. Paths and links in this document have been updated to match.
+- **Git:** branch `release/1.6.3` has two new commits. `b2b850e` committed all previously uncommitted/untracked 1.6.2/1.6.3 work; `91d91e7` is version 1.6.4.0. Both are **local only**: not pushed and not merged to `master`.
+- **1.6.4.0 (commit `91d91e7`):** after a browser-process crash, the replacement browser gets its full per-core event/script setup again; exceptions inside `CoreDispatcher.RunAsync` callbacks are caught and logged; reads of Game Bar's `Visible` property are guarded; Release builds write unhandled exceptions synchronously to `crash-diagnostics.log`; the error overlay is limited to browser exit, renderer exit and an unresponsive renderer.
+- **Also part of 1.6.4.0:**
+  - an adaptive toolbar: below 480 epx the Size, UA, Zoom and Clipboard buttons fold into one "More" (…) menu with the same commands, and the origin label shrinks, so nothing is clipped at the 240 epx minimum width;
+  - the Mobile user agent is built from the installed WebView2 runtime's own Chrome/Edge major version (Android `EdgA` form, reduced `major.0.0.0` versions) instead of a hard-coded Chrome 151 string, falling back to the old string if the version cannot be read;
+  - new pure C# tests for the user-agent builder and the `music.youtube.com` origin check, run by `scripts\Test-Playback.ps1`.
+- **Status:** 1.6.4.0 has been built (Release x64, 0 warnings, valid signature) but has **not** been installed or tested in Game Bar.
+- **Origin of the artwork export (resolves the unknown noted in sections 1 and 9):** Remote Media Control is the user's separate project (`D:\Users\vigne\Documents\Project\RemoteMediaControl`), a phone/tablet web remote for whatever is playing on the PC, built on Windows media sessions through a .NET `media-bridge`. On 12 September 2026 an AI agent working in that project wrote `RemoteArtwork.js` and `RemoteArtworkExport.cs`, kept copies and an `Apply-Companion.ps1` script in its `integrations\ytm-game-bar` folder, applied them to this widget, and built/installed it as 1.6.3.0.
+  - Its `media-bridge\CompanionArtwork.cs` reads this widget's `LocalState\remote-artwork.json` (package family `YouTubeMusicGameBar_y786xz6mygkst`), accepts it only if `updatedAt` is under 30 seconds old and title/artist match the current Windows media session, re-checks the artwork hostname allowlist, and downloads the image (2 s timeout, 8 MiB cap) to show full-size album art instead of Chromium's ~150 px Windows thumbnail. Without the file it falls back to that thumbnail.
+  - This widget never used the export itself. **The user decided to remove it, and it was removed in 1.6.4.0:** `RemoteArtwork.js`, `RemoteArtworkExport.cs` and their project entries are gone, and the widget deletes any leftover `remote-artwork.json`/`.tmp` on start. Remote Media Control keeps its own consumer code (not changed; it is a separate project) and falls back to the Windows thumbnail. Sections 9 and 13F below describe the export as it was in 1.6.3.0.
+- Everything below this section is the earlier 1.6.3.0 snapshot, kept for history.
+
 Prepared: 9 December 2026. User-facing timezone: Asia/Calcutta (IST, UTC+05:30). Application diagnostic timestamps are UTC.
 
 This is a factual handoff, not a new instruction to implement every suggestion below. The request that produced this file was to write a thorough, detailed, unbiased Markdown handoff. The application was inspected and existing tests were rerun; application source was not changed, rebuilt, redeployed, or installed as part of preparing this document.
@@ -11,17 +28,17 @@ The project is a real Windows Xbox Game Bar widget that embeds the official YouT
 The whole project is located at:
 
 ```text
-D:\Users\vigne\Documents\ChatGPT\YTM Game Bar
+D:\Users\vigne\Documents\Project\YTM Game Bar
 ```
 
-Open [YouTubeMusicGameBar.sln](<D:/Users/vigne/Documents/ChatGPT/YTM Game Bar/YouTubeMusicGameBar.sln>) in Visual Studio.
+Open [YouTubeMusicGameBar.sln](<D:/Users/vigne/Documents/Project/YTM Game Bar/YouTubeMusicGameBar.sln>) in Visual Studio.
 
 Most important current facts:
 
-- The working source declares **1.6.3.0**, not 1.6.2.0. Both the manifest and assembly versions agree.
+- The working source declares **1.6.3.0**, not 1.6.2.0. Both the manifest and assembly versions agree. *(Superseded: the source now declares 1.6.4.0; see the update at the top.)*
 - Windows reports **1.6.3.0 installed** for the current user.
 - A signed x64 1.6.3.0 MSIX already exists locally. Its signature was valid when checked for this handoff.
-- There are substantial **uncommitted and untracked application changes**. A clone of the current Git commit alone will not contain the current implementation.
+- There are substantial **uncommitted and untracked application changes**. A clone of the current Git commit alone will not contain the current implementation. *(Superseded: this work was committed in `b2b850e` on `release/1.6.3`; see the update at the top.)*
 - The last implementation described in the visible conversation was 1.6.2.0, addressing duplicate Windows media cards and long-session playback problems. The working tree now additionally contains a 1.6.3.0 original-artwork export for a separate application called Remote Media Control. Its originating request and implementation discussion are not present in the supplied conversation.
 - The playback tests pass, but they are state-machine and mocked-DOM tests. They are not proof of real Windows media-session behavior, audio output, or an hour-long Game Bar session.
 - The original cause of the reported hour-long stoppage was **not established conclusively**. The keep-alive/memory changes are implemented mitigations, not a proven diagnosis.
@@ -157,32 +174,32 @@ All links below point into the current local workspace. Adjust the root if the r
 
 | File | Role |
 | --- | --- |
-| [README.md](<D:/Users/vigne/Documents/ChatGPT/YTM Game Bar/README.md>) | Build/install instructions, feature descriptions, testing checklist, security claims, known limitations. Some statements need qualification; see section 13. |
-| [YouTubeMusicGameBar.sln](<D:/Users/vigne/Documents/ChatGPT/YTM Game Bar/YouTubeMusicGameBar.sln>) | Visual Studio solution. |
-| [YouTubeMusicGameBar.csproj](<D:/Users/vigne/Documents/ChatGPT/YTM Game Bar/YouTubeMusicGameBar/YouTubeMusicGameBar.csproj>) | Traditional UWP project, explicit source/content items, NuGet references, Release/.NET Native and signing configuration. |
-| [Package.appxmanifest](<D:/Users/vigne/Documents/ChatGPT/YTM Game Bar/YouTubeMusicGameBar/Package.appxmanifest>) | Package identity, version, capabilities, app-list identity, widget extension, default dimensions, private proxy/stub registrations. |
-| [App.xaml](<D:/Users/vigne/Documents/ChatGPT/YTM Game Bar/YouTubeMusicGameBar/App.xaml>) | Dark theme and `XamlControlsResources` for WinUI 2. |
-| [App.xaml.cs](<D:/Users/vigne/Documents/ChatGPT/YTM Game Bar/YouTubeMusicGameBar/App.xaml.cs>) | Game Bar activation, normal Start-menu forwarding, window close, suspend/resume/lifecycle handling. |
-| [MainWidget.xaml](<D:/Users/vigne/Documents/ChatGPT/YTM Game Bar/YouTubeMusicGameBar/MainWidget.xaml>) | Toolbar, origin indicator, size/UA/zoom/clipboard menus, WebView2, loading/error overlays. |
-| [MainWidget.xaml.cs](<D:/Users/vigne/Documents/ChatGPT/YTM Game Bar/YouTubeMusicGameBar/MainWidget.xaml.cs>) | Main host logic: browser setup, navigation/security, playback activity, memory target, toolbar, resizing, cleanup. Approximately 1,300 lines. |
-| [PlaybackState.js](<D:/Users/vigne/Documents/ChatGPT/YTM Game Bar/YouTubeMusicGameBar/PlaybackState.js>) | Document-start playback-state observer, restricted to the top-level YouTube Music origin. |
-| [PlaybackActivityPolicy.cs](<D:/Users/vigne/Documents/ChatGPT/YTM Game Bar/YouTubeMusicGameBar/PlaybackActivityPolicy.cs>) | Platform-independent playback lifetime/grace-period state machine. |
-| [PlaybackDiagnostics.cs](<D:/Users/vigne/Documents/ChatGPT/YTM Game Bar/YouTubeMusicGameBar/PlaybackDiagnostics.cs>) | Bounded local Release-build lifecycle logs. |
-| [RemoteArtwork.js](<D:/Users/vigne/Documents/ChatGPT/YTM Game Bar/YouTubeMusicGameBar/RemoteArtwork.js>) | Reads the site's Media Session metadata and selects an allowed artwork URL. Added in current 1.6.3.0 tree. |
-| [RemoteArtworkExport.cs](<D:/Users/vigne/Documents/ChatGPT/YTM Game Bar/YouTubeMusicGameBar/RemoteArtworkExport.cs>) | Five-second snapshot exporter for a separate Remote Media Control consumer. |
-| [DebugLog.cs](<D:/Users/vigne/Documents/ChatGPT/YTM Game Bar/YouTubeMusicGameBar/DebugLog.cs>) | `Conditional("DEBUG")` diagnostic output. Not the persistent Release log. |
-| [ActivationErrorPage.xaml](<D:/Users/vigne/Documents/ChatGPT/YTM Game Bar/YouTubeMusicGameBar/ActivationErrorPage.xaml>) and [code-behind](<D:/Users/vigne/Documents/ChatGPT/YTM Game Bar/YouTubeMusicGameBar/ActivationErrorPage.xaml.cs>) | Simple activation-failure screen. |
-| [AssemblyInfo.cs](<D:/Users/vigne/Documents/ChatGPT/YTM Game Bar/YouTubeMusicGameBar/Properties/AssemblyInfo.cs>) | Assembly/file versions, currently 1.6.3.0. |
-| [Default.rd.xml](<D:/Users/vigne/Documents/ChatGPT/YTM Game Bar/YouTubeMusicGameBar/Properties/Default.rd.xml>) | .NET Native runtime directives. |
-| [Build.ps1](<D:/Users/vigne/Documents/ChatGPT/YTM Game Bar/scripts/Build.ps1>) | Environment check, Visual Studio MSBuild discovery, restore/build. |
-| [Test-Environment.ps1](<D:/Users/vigne/Documents/ChatGPT/YTM Game Bar/scripts/Test-Environment.ps1>) | Checks tooling and the configured Windows SDK. |
-| [Test-Playback.ps1](<D:/Users/vigne/Documents/ChatGPT/YTM Game Bar/scripts/Test-Playback.ps1>) | Runs the pure C# policy tests and Node-based JS tests. |
-| [PlaybackActivityPolicyTests.cs](<D:/Users/vigne/Documents/ChatGPT/YTM Game Bar/tests/PlaybackActivityPolicyTests.cs>) | 211 policy assertions, including simulated long playback and 100 transitions. |
-| [playback-state.test.cjs](<D:/Users/vigne/Documents/ChatGPT/YTM Game Bar/tests/playback-state.test.cjs>) | Nine tests using Node's VM and a lightweight mock DOM. |
-| [Generate-LogoAssets.ps1](<D:/Users/vigne/Documents/ChatGPT/YTM Game Bar/scripts/Generate-LogoAssets.ps1>) | Generates alpha-aware PNG assets from the master artwork. |
-| [YouTubeMusicLogo.png](<D:/Users/vigne/Documents/ChatGPT/YTM Game Bar/Artwork/YouTubeMusicLogo.png>) | Canonical logo master in the repository. |
-| [Assets](<D:/Users/vigne/Documents/ChatGPT/YTM Game Bar/YouTubeMusicGameBar/Assets>) | Package/shell/media/Game Bar PNG variants. |
-| [AppPackages](<D:/Users/vigne/Documents/ChatGPT/YTM Game Bar/YouTubeMusicGameBar/AppPackages>) | Existing generated packages, including multiple old versions. |
+| [README.md](<D:/Users/vigne/Documents/Project/YTM Game Bar/README.md>) | Build/install instructions, feature descriptions, testing checklist, security claims, known limitations. Some statements need qualification; see section 13. |
+| [YouTubeMusicGameBar.sln](<D:/Users/vigne/Documents/Project/YTM Game Bar/YouTubeMusicGameBar.sln>) | Visual Studio solution. |
+| [YouTubeMusicGameBar.csproj](<D:/Users/vigne/Documents/Project/YTM Game Bar/YouTubeMusicGameBar/YouTubeMusicGameBar.csproj>) | Traditional UWP project, explicit source/content items, NuGet references, Release/.NET Native and signing configuration. |
+| [Package.appxmanifest](<D:/Users/vigne/Documents/Project/YTM Game Bar/YouTubeMusicGameBar/Package.appxmanifest>) | Package identity, version, capabilities, app-list identity, widget extension, default dimensions, private proxy/stub registrations. |
+| [App.xaml](<D:/Users/vigne/Documents/Project/YTM Game Bar/YouTubeMusicGameBar/App.xaml>) | Dark theme and `XamlControlsResources` for WinUI 2. |
+| [App.xaml.cs](<D:/Users/vigne/Documents/Project/YTM Game Bar/YouTubeMusicGameBar/App.xaml.cs>) | Game Bar activation, normal Start-menu forwarding, window close, suspend/resume/lifecycle handling. |
+| [MainWidget.xaml](<D:/Users/vigne/Documents/Project/YTM Game Bar/YouTubeMusicGameBar/MainWidget.xaml>) | Toolbar, origin indicator, size/UA/zoom/clipboard menus, WebView2, loading/error overlays. |
+| [MainWidget.xaml.cs](<D:/Users/vigne/Documents/Project/YTM Game Bar/YouTubeMusicGameBar/MainWidget.xaml.cs>) | Main host logic: browser setup, navigation/security, playback activity, memory target, toolbar, resizing, cleanup. Approximately 1,300 lines. |
+| [PlaybackState.js](<D:/Users/vigne/Documents/Project/YTM Game Bar/YouTubeMusicGameBar/PlaybackState.js>) | Document-start playback-state observer, restricted to the top-level YouTube Music origin. |
+| [PlaybackActivityPolicy.cs](<D:/Users/vigne/Documents/Project/YTM Game Bar/YouTubeMusicGameBar/PlaybackActivityPolicy.cs>) | Platform-independent playback lifetime/grace-period state machine. |
+| [PlaybackDiagnostics.cs](<D:/Users/vigne/Documents/Project/YTM Game Bar/YouTubeMusicGameBar/PlaybackDiagnostics.cs>) | Bounded local Release-build lifecycle logs. |
+| [RemoteArtwork.js](<D:/Users/vigne/Documents/Project/YTM Game Bar/YouTubeMusicGameBar/RemoteArtwork.js>) | Reads the site's Media Session metadata and selects an allowed artwork URL. Added in current 1.6.3.0 tree. |
+| [RemoteArtworkExport.cs](<D:/Users/vigne/Documents/Project/YTM Game Bar/YouTubeMusicGameBar/RemoteArtworkExport.cs>) | Five-second snapshot exporter for a separate Remote Media Control consumer. |
+| [DebugLog.cs](<D:/Users/vigne/Documents/Project/YTM Game Bar/YouTubeMusicGameBar/DebugLog.cs>) | `Conditional("DEBUG")` diagnostic output. Not the persistent Release log. |
+| [ActivationErrorPage.xaml](<D:/Users/vigne/Documents/Project/YTM Game Bar/YouTubeMusicGameBar/ActivationErrorPage.xaml>) and [code-behind](<D:/Users/vigne/Documents/Project/YTM Game Bar/YouTubeMusicGameBar/ActivationErrorPage.xaml.cs>) | Simple activation-failure screen. |
+| [AssemblyInfo.cs](<D:/Users/vigne/Documents/Project/YTM Game Bar/YouTubeMusicGameBar/Properties/AssemblyInfo.cs>) | Assembly/file versions, currently 1.6.3.0. |
+| [Default.rd.xml](<D:/Users/vigne/Documents/Project/YTM Game Bar/YouTubeMusicGameBar/Properties/Default.rd.xml>) | .NET Native runtime directives. |
+| [Build.ps1](<D:/Users/vigne/Documents/Project/YTM Game Bar/scripts/Build.ps1>) | Environment check, Visual Studio MSBuild discovery, restore/build. |
+| [Test-Environment.ps1](<D:/Users/vigne/Documents/Project/YTM Game Bar/scripts/Test-Environment.ps1>) | Checks tooling and the configured Windows SDK. |
+| [Test-Playback.ps1](<D:/Users/vigne/Documents/Project/YTM Game Bar/scripts/Test-Playback.ps1>) | Runs the pure C# policy tests and Node-based JS tests. |
+| [PlaybackActivityPolicyTests.cs](<D:/Users/vigne/Documents/Project/YTM Game Bar/tests/PlaybackActivityPolicyTests.cs>) | 211 policy assertions, including simulated long playback and 100 transitions. |
+| [playback-state.test.cjs](<D:/Users/vigne/Documents/Project/YTM Game Bar/tests/playback-state.test.cjs>) | Nine tests using Node's VM and a lightweight mock DOM. |
+| [Generate-LogoAssets.ps1](<D:/Users/vigne/Documents/Project/YTM Game Bar/scripts/Generate-LogoAssets.ps1>) | Generates alpha-aware PNG assets from the master artwork. |
+| [YouTubeMusicLogo.png](<D:/Users/vigne/Documents/Project/YTM Game Bar/Artwork/YouTubeMusicLogo.png>) | Canonical logo master in the repository. |
+| [Assets](<D:/Users/vigne/Documents/Project/YTM Game Bar/YouTubeMusicGameBar/Assets>) | Package/shell/media/Game Bar PNG variants. |
+| [AppPackages](<D:/Users/vigne/Documents/Project/YTM Game Bar/YouTubeMusicGameBar/AppPackages>) | Existing generated packages, including multiple old versions. |
 
 Useful `MainWidget.xaml.cs` anchors at handoff time, subject to line-number drift:
 
@@ -249,7 +266,7 @@ Node was found at `C:\Program Files\nodejs\node.exe`, reporting v26.7.0. Node is
 Run from a fresh PowerShell session:
 
 ```powershell
-Set-Location -LiteralPath 'D:\Users\vigne\Documents\ChatGPT\YTM Game Bar'
+Set-Location -LiteralPath 'D:\Users\vigne\Documents\Project\YTM Game Bar'
 .\scripts\Test-Environment.ps1
 .\scripts\Test-Playback.ps1
 .\scripts\Build.ps1 -Configuration Release -Platform x64
@@ -295,7 +312,7 @@ Do not edit files under WindowsApps. Edit the project, build a new package, and 
 
 Current artifact:
 
-[YouTubeMusicGameBar_1.6.3.0_x64.msix](<D:/Users/vigne/Documents/ChatGPT/YTM Game Bar/YouTubeMusicGameBar/AppPackages/YouTubeMusicGameBar_1.6.3.0_x64_Test/YouTubeMusicGameBar_1.6.3.0_x64.msix>)
+[YouTubeMusicGameBar_1.6.3.0_x64.msix](<D:/Users/vigne/Documents/Project/YTM Game Bar/YouTubeMusicGameBar/AppPackages/YouTubeMusicGameBar_1.6.3.0_x64_Test/YouTubeMusicGameBar_1.6.3.0_x64.msix>)
 
 Verified artifact properties:
 

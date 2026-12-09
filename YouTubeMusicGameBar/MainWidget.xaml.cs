@@ -26,6 +26,9 @@ namespace YouTubeMusicGameBar
         private const string ZoomPreferenceKey = "ZoomPercentage";
         private const string MobileUserAgentPreference = "mobile";
         private const string DesktopUserAgentPreference = "desktop";
+        // The full toolbar needs roughly 460 epx; the margin above that keeps the
+        // origin label readable before the wide-only buttons fold into More.
+        private const double NarrowToolbarThreshold = 480;
         private const string HideScrollBarsScript =
             "(() => { " +
             "const styleId = 'youtube-music-game-bar-hidden-scrollbars'; " +
@@ -48,13 +51,10 @@ namespace YouTubeMusicGameBar
             "return el.value.substring(el.selectionStart, el.selectionEnd); " +
             "const selection = window.getSelection(); " +
             "return selection ? selection.toString() : ''; })()";
-        private const string MobileUserAgent =
-            "Mozilla/5.0 (Linux; Android 10; K) " +
-            "AppleWebKit/537.36 (KHTML, like Gecko) " +
-            "Chrome/151.0.0.0 Mobile Safari/537.36 EdgA/151.0.0.0";
+        // Files written by the Remote Media Control artwork export in 1.6.3.0.
+        private static readonly string[] LegacyArtworkFiles = { "remote-artwork.json", "remote-artwork.tmp" };
 
         private XboxGameBarWidget _gameBarWidget;
-        private RemoteArtworkExport _remoteArtworkExport;
         private Uri _pendingNavigationUri;
         private bool _showingBlockedNavigationNotice;
         private bool _initializationStarted;
@@ -68,6 +68,7 @@ namespace YouTubeMusicGameBar
         private bool _resourcesReleased;
         private bool _useMobileUserAgent;
         private int _zoomPercentage;
+        private bool? _isToolbarNarrow;
         private string _defaultUserAgent;
         private string _zoomDocumentScriptId;
         private CoreWebView2MemoryUsageTargetLevel? _currentMemoryUsageTargetLevel;
@@ -86,6 +87,7 @@ namespace YouTubeMusicGameBar
             UpdateZoomControlState();
             Loaded += MainWidget_Loaded;
             _playbackIdleTimer.Tick += PlaybackIdleTimer_Tick;
+            DeleteLegacyArtworkSnapshot();
         }
 
         protected override void OnNavigatedTo(NavigationEventArgs args)
@@ -103,6 +105,7 @@ namespace YouTubeMusicGameBar
 
         private async void MainWidget_Loaded(object sender, RoutedEventArgs args)
         {
+            UpdateToolbarWidthState(RootGrid.ActualWidth);
             await InitializeWebViewAsync();
         }
 
@@ -145,6 +148,9 @@ namespace YouTubeMusicGameBar
                 RefreshButton.IsEnabled = true;
                 ZoomButton.IsEnabled = true;
                 ClipboardButton.IsEnabled = true;
+                MoreZoomSubItem.IsEnabled = true;
+                MoreCopySelectionMenuItem.IsEnabled = true;
+                MorePasteMenuItem.IsEnabled = true;
 
                 DebugLog.Write("WebView2 initialised successfully.");
                 // Navigate the core directly: after a crash recovery the Source
@@ -230,27 +236,40 @@ namespace YouTubeMusicGameBar
 
             UpdateWebViewMemoryUsageTarget(IsWidgetVisible());
             UpdateOriginIndicator();
-            // Never leave an earlier exporter's timer running against a stale core.
-            _remoteArtworkExport?.Dispose();
-            _remoteArtworkExport = new RemoteArtworkExport(core);
             // WebView2 already owns the real Windows media session, including song
             // metadata, artwork and media-key handlers. Do not register a second SMTC.
             PlaybackDiagnostics.Write("browser-ready; native WebView2 media session only");
         }
 
-        private static bool IsMusicOrigin(string source)
+        private static async void DeleteLegacyArtworkSnapshot()
         {
-            Uri uri;
-            return Uri.TryCreate(source, UriKind.Absolute, out uri) &&
-                uri.Scheme == Uri.UriSchemeHttps && uri.IsDefaultPort &&
-                string.Equals(uri.Host, YouTubeMusicHome.Host, StringComparison.OrdinalIgnoreCase);
+            // 1.6.3.0 wrote the current track's title, artist and artwork URL to
+            // these files for the separate Remote Media Control app. That export
+            // has been removed, so delete the last snapshot instead of leaving
+            // stale listening metadata in app data.
+            foreach (string name in LegacyArtworkFiles)
+            {
+                try
+                {
+                    IStorageItem item = await ApplicationData.Current.LocalFolder.TryGetItemAsync(name);
+                    if (item != null)
+                    {
+                        await item.DeleteAsync(StorageDeleteOption.PermanentDelete);
+                        DebugLog.Write("Deleted legacy artwork file {0}.", name);
+                    }
+                }
+                catch (Exception exception)
+                {
+                    DebugLog.Write("Could not delete legacy artwork file {0}: {1}", name, exception);
+                }
+            }
         }
 
         private void CoreWebView2_WebMessageReceived(CoreWebView2 sender, CoreWebView2WebMessageReceivedEventArgs args)
         {
             // Only the top-level music site may influence the playback lifetime.
             // This bridge carries one boolean: no credentials, URLs or metadata.
-            if (_resourcesReleased || !IsMusicOrigin(args.Source) || !IsMusicOrigin(sender.Source))
+            if (_resourcesReleased || !MusicOrigin.IsMusicOrigin(args.Source) || !MusicOrigin.IsMusicOrigin(sender.Source))
             {
                 return;
             }
@@ -284,7 +303,7 @@ namespace YouTubeMusicGameBar
         private void RequestPlaybackState()
         {
             CoreWebView2 core = MusicWebView.CoreWebView2;
-            if (_resourcesReleased || core == null || !IsMusicOrigin(core.Source))
+            if (_resourcesReleased || core == null || !MusicOrigin.IsMusicOrigin(core.Source))
             {
                 return;
             }
@@ -459,7 +478,9 @@ namespace YouTubeMusicGameBar
             // the runtime's genuine default UA instead of spoofing another value.
             if (_useMobileUserAgent)
             {
-                core.Settings.UserAgent = MobileUserAgent;
+                // Built from the runtime's own Chrome/Edge version so the advertised
+                // engine does not drift from the one actually rendering the page.
+                core.Settings.UserAgent = MobileUserAgent.Build(_defaultUserAgent);
             }
             else if (!string.IsNullOrWhiteSpace(_defaultUserAgent))
             {
@@ -475,6 +496,8 @@ namespace YouTubeMusicGameBar
         {
             MobileUserAgentMenuItem.IsChecked = _useMobileUserAgent;
             DesktopUserAgentMenuItem.IsChecked = !_useMobileUserAgent;
+            MoreMobileUserAgentMenuItem.IsChecked = _useMobileUserAgent;
+            MoreDesktopUserAgentMenuItem.IsChecked = !_useMobileUserAgent;
             ToolTipService.SetToolTip(
                 UserAgentButton,
                 _useMobileUserAgent ? "User agent: mobile layout" : "User agent: desktop layout");
@@ -567,6 +590,39 @@ namespace YouTubeMusicGameBar
             ZoomOutButton.IsEnabled = currentIndex > 0;
             ZoomInButton.IsEnabled = currentIndex < ZoomPercentages.Length - 1;
             ToolTipService.SetToolTip(ZoomButton, "Page zoom: " + label);
+
+            MoreZoomSubItem.Text = "Zoom (" + label + ")";
+            Windows.UI.Xaml.Automation.AutomationProperties.SetName(MoreZoomSubItem, "Page zoom: " + label);
+            MoreZoomOutMenuItem.IsEnabled = ZoomOutButton.IsEnabled;
+            MoreZoomInMenuItem.IsEnabled = ZoomInButton.IsEnabled;
+        }
+
+        private void RootGrid_SizeChanged(object sender, SizeChangedEventArgs args)
+        {
+            UpdateToolbarWidthState(args.NewSize.Width);
+        }
+
+        private void UpdateToolbarWidthState(double pageWidth)
+        {
+            // Zero means layout has not run yet; SizeChanged will follow with a real
+            // width, and guessing now could flash the wrong toolbar.
+            if (pageWidth <= 0)
+            {
+                return;
+            }
+
+            bool narrow = pageWidth < NarrowToolbarThreshold;
+            if (_isToolbarNarrow == narrow)
+            {
+                return;
+            }
+
+            // Only remember the state once it has actually been applied, so a failed
+            // transition is retried on the next size change instead of sticking.
+            if (VisualStateManager.GoToState(this, narrow ? "NarrowToolbar" : "WideToolbar", false))
+            {
+                _isToolbarNarrow = narrow;
+            }
         }
 
         private async System.Threading.Tasks.Task ApplyZoomAsync(int percentage)
@@ -694,8 +750,6 @@ namespace YouTubeMusicGameBar
                     // The whole CoreWebView2 is unusable. Try again must create and
                     // fully configure a replacement rather than reload this one.
                     _isInitialized = false;
-                    _remoteArtworkExport?.Dispose();
-                    _remoteArtworkExport = null;
                     ResetPlaybackActivity();
                     break;
                 case CoreWebView2ProcessFailedKind.RenderProcessExited:
@@ -1310,8 +1364,6 @@ namespace YouTubeMusicGameBar
             }
 
             _resourcesReleased = true;
-            _remoteArtworkExport?.Dispose();
-            _remoteArtworkExport = null;
             DebugLog.Write("Releasing widget resources after {0}.", reason);
             PlaybackDiagnostics.Write("widget-resources-released");
             _playbackPolicy.Reset();

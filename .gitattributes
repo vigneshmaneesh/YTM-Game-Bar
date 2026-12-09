@@ -1,0 +1,10 @@
+# Keep line-ending handling consistent for every clone instead of relying on each
+# machine's core.autocrlf. Text is stored with LF and checked out natively.
+* text=auto
+
+# Never let Git line-ending conversion or diffs touch images, certificates or packages.
+*.png binary
+*.ico binary
+*.pfx binary
+*.cer binary
+*.msix binary

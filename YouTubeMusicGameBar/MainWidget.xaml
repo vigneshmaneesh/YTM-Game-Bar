@@ -27,7 +27,35 @@
         </Style>
     </Page.Resources>
 
-    <Grid x:Name="RootGrid" Background="#111111">
+    <Grid
+        x:Name="RootGrid"
+        Background="#111111"
+        SizeChanged="RootGrid_SizeChanged">
+        <!-- The full toolbar needs roughly 460 epx but the widget can be made as
+             narrow as 240 epx. Below the threshold the wide-only commands move
+             into the More menu so Hide toolbar and navigation never get clipped.
+             The state follows the page's own width rather than the window's,
+             because that is the space the toolbar actually has to fit into. -->
+        <VisualStateManager.VisualStateGroups>
+            <VisualStateGroup x:Name="ToolbarWidthStates">
+                <VisualState x:Name="WideToolbar" />
+                <VisualState x:Name="NarrowToolbar">
+                    <VisualState.Setters>
+                        <Setter Target="SizeButton.Visibility" Value="Collapsed" />
+                        <Setter Target="UserAgentButton.Visibility" Value="Collapsed" />
+                        <Setter Target="ZoomButton.Visibility" Value="Collapsed" />
+                        <Setter Target="ClipboardButton.Visibility" Value="Collapsed" />
+                        <Setter Target="MoreButton.Visibility" Value="Visible" />
+                        <!-- At the 240 epx minimum only 18 epx remain for the origin
+                             panel: enough for the 16 epx warning icon (or the 18 epx
+                             ring on YouTube Music) once the decorative margins go. -->
+                        <Setter Target="OriginPanel.Margin" Value="0" />
+                        <Setter Target="ToolbarProgressRing.Margin" Value="0" />
+                    </VisualState.Setters>
+                </VisualState>
+            </VisualStateGroup>
+        </VisualStateManager.VisualStateGroups>
+
         <Grid.RowDefinitions>
             <RowDefinition x:Name="ToolbarRow" Height="36" />
             <RowDefinition Height="*" />
@@ -45,8 +73,10 @@
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="Auto" />
+                    <!-- The origin column is the only flexible one, so it gives up
+                         space before any button does. -->
                     <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
@@ -94,14 +124,26 @@
                     <FontIcon FontFamily="Segoe MDL2 Assets" Glyph="&#xE80F;" />
                 </Button>
 
-                <StackPanel
+                <!-- One Grid for the off-site warning, the site label and the
+                     progress ring, in that order. A horizontal StackPanel would
+                     measure the label with unlimited width, so it would be cut off
+                     instead of trimmed. When space runs out, layout clipping removes
+                     the right-most content first, so the security warning keeps
+                     priority over the label and the loading ring. -->
+                <Grid
+                    x:Name="OriginPanel"
                     Grid.Column="4"
-                    Margin="10,0,4,0"
-                    VerticalAlignment="Center"
-                    Orientation="Horizontal"
-                    Spacing="4">
+                    Margin="10,0,0,0"
+                    VerticalAlignment="Center">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
                     <FontIcon
                         x:Name="OriginWarningIcon"
+                        Grid.Column="0"
+                        Margin="0,0,4,0"
                         VerticalAlignment="Center"
                         FontFamily="Segoe MDL2 Assets"
                         FontSize="12"
@@ -110,26 +152,27 @@
                         Visibility="Collapsed" />
                     <TextBlock
                         x:Name="OriginLabel"
+                        Grid.Column="1"
                         MaxWidth="220"
+                        HorizontalAlignment="Left"
                         VerticalAlignment="Center"
                         FontSize="12"
                         Foreground="{StaticResource TrustedOriginBrush}"
                         Text="YouTube Music"
                         TextTrimming="CharacterEllipsis" />
-                </StackPanel>
-
-                <ProgressRing
-                    x:Name="ToolbarProgressRing"
-                    Grid.Column="5"
-                    Width="18"
-                    Height="18"
-                    Margin="4,0"
-                    IsActive="False"
-                    Visibility="Collapsed" />
+                    <ProgressRing
+                        x:Name="ToolbarProgressRing"
+                        Grid.Column="2"
+                        Width="18"
+                        Height="18"
+                        Margin="4,0"
+                        IsActive="False"
+                        Visibility="Collapsed" />
+                </Grid>
 
                 <Button
                     x:Name="SizeButton"
-                    Grid.Column="6"
+                    Grid.Column="5"
                     Width="48"
                     AutomationProperties.Name="Resize widget"
                     Content="Size"
@@ -146,7 +189,7 @@
                 </Button>
 
                 <Button
-                    Grid.Column="7"
+                    Grid.Column="6"
                     x:Name="UserAgentButton"
                     Width="42"
                     AutomationProperties.Name="Choose user agent"
@@ -170,7 +213,7 @@
                 </Button>
 
                 <Button
-                    Grid.Column="8"
+                    Grid.Column="7"
                     x:Name="ZoomButton"
                     Width="48"
                     AutomationProperties.Name="Page zoom"
@@ -217,7 +260,7 @@
 
                 <Button
                     x:Name="ClipboardButton"
-                    Grid.Column="9"
+                    Grid.Column="8"
                     AutomationProperties.Name="Clipboard"
                     IsEnabled="False"
                     Style="{StaticResource ToolbarButtonStyle}"
@@ -234,6 +277,103 @@
                             </MenuFlyoutItem>
                             <MenuFlyoutItem
                                 Click="PasteMenuItem_Click"
+                                Text="Paste into the page">
+                                <MenuFlyoutItem.Icon>
+                                    <FontIcon FontFamily="Segoe MDL2 Assets" Glyph="&#xE77F;" />
+                                </MenuFlyoutItem.Icon>
+                            </MenuFlyoutItem>
+                        </MenuFlyout>
+                    </Button.Flyout>
+                </Button>
+
+                <!-- Only shown in the narrow state, where it carries the commands of
+                     the four buttons that are collapsed there. -->
+                <Button
+                    x:Name="MoreButton"
+                    Grid.Column="9"
+                    AutomationProperties.Name="More options"
+                    Style="{StaticResource ToolbarButtonStyle}"
+                    ToolTipService.ToolTip="More options"
+                    Visibility="Collapsed">
+                    <FontIcon FontFamily="Segoe MDL2 Assets" Glyph="&#xE712;" />
+                    <Button.Flyout>
+                        <MenuFlyout Placement="BottomEdgeAlignedRight">
+                            <MenuFlyoutSubItem AutomationProperties.Name="Resize widget" Text="Size">
+                                <MenuFlyoutItem
+                                    AutomationProperties.Name="Phone portrait (464 × 1000)"
+                                    Click="SizeMenuItem_Click"
+                                    Tag="phone"
+                                    Text="Phone portrait (464 × 1000)" />
+                                <MenuFlyoutItem
+                                    AutomationProperties.Name="Portrait (600 × 900)"
+                                    Click="SizeMenuItem_Click"
+                                    Tag="portrait"
+                                    Text="Portrait (600 × 900)" />
+                                <MenuFlyoutSeparator />
+                                <MenuFlyoutItem
+                                    AutomationProperties.Name="Square (900 × 900)"
+                                    Click="SizeMenuItem_Click"
+                                    Tag="square"
+                                    Text="Square (900 × 900)" />
+                            </MenuFlyoutSubItem>
+
+                            <MenuFlyoutSubItem AutomationProperties.Name="Choose mobile or desktop layout" Text="Layout">
+                                <ToggleMenuFlyoutItem
+                                    x:Name="MoreMobileUserAgentMenuItem"
+                                    AutomationProperties.Name="Mobile layout"
+                                    Click="UserAgentMenuItem_Click"
+                                    Tag="mobile"
+                                    Text="Mobile layout" />
+                                <ToggleMenuFlyoutItem
+                                    x:Name="MoreDesktopUserAgentMenuItem"
+                                    AutomationProperties.Name="Desktop layout"
+                                    Click="UserAgentMenuItem_Click"
+                                    Tag="desktop"
+                                    Text="Desktop layout" />
+                            </MenuFlyoutSubItem>
+
+                            <!-- Disabled until WebView2 is initialised, like ZoomButton.
+                                 Its text and accessible name are kept in step with the
+                                 current zoom by UpdateZoomControlState. -->
+                            <MenuFlyoutSubItem
+                                x:Name="MoreZoomSubItem"
+                                AutomationProperties.Name="Page zoom: 100%"
+                                IsEnabled="False"
+                                Text="Zoom (100%)">
+                                <MenuFlyoutItem
+                                    x:Name="MoreZoomInMenuItem"
+                                    AutomationProperties.Name="Zoom in"
+                                    Click="ZoomInButton_Click"
+                                    Text="Zoom in" />
+                                <MenuFlyoutItem
+                                    x:Name="MoreZoomOutMenuItem"
+                                    AutomationProperties.Name="Zoom out"
+                                    Click="ZoomOutButton_Click"
+                                    Text="Zoom out" />
+                                <MenuFlyoutItem
+                                    AutomationProperties.Name="Reset zoom to 100%"
+                                    Click="ZoomResetButton_Click"
+                                    Text="Reset to 100%" />
+                            </MenuFlyoutSubItem>
+
+                            <MenuFlyoutSeparator />
+
+                            <!-- Disabled until WebView2 is initialised, like ClipboardButton. -->
+                            <MenuFlyoutItem
+                                x:Name="MoreCopySelectionMenuItem"
+                                AutomationProperties.Name="Copy selection"
+                                Click="CopySelectionMenuItem_Click"
+                                IsEnabled="False"
+                                Text="Copy selection">
+                                <MenuFlyoutItem.Icon>
+                                    <FontIcon FontFamily="Segoe MDL2 Assets" Glyph="&#xE8C8;" />
+                                </MenuFlyoutItem.Icon>
+                            </MenuFlyoutItem>
+                            <MenuFlyoutItem
+                                x:Name="MorePasteMenuItem"
+                                AutomationProperties.Name="Paste into the page"
+                                Click="PasteMenuItem_Click"
+                                IsEnabled="False"
                                 Text="Paste into the page">
                                 <MenuFlyoutItem.Icon>
                                     <FontIcon FontFamily="Segoe MDL2 Assets" Glyph="&#xE77F;" />

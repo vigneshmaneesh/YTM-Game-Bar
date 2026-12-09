@@ -20,7 +20,23 @@ if (-not $msbuild) {
 
 $msbuildRoot = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $msbuild))
 $uwpTargets = Join-Path $msbuildRoot 'Microsoft\WindowsXaml'
-$sdkLib = 'C:\Program Files (x86)\Windows Kits\10\Lib\10.0.22621.0'
+
+# The SDK can be installed on another drive or folder, so ask the installer's own
+# registration first and only assume the default location if it is absent.
+$kitsRoot = $null
+foreach ($rootsKey in @(
+        'HKLM:\SOFTWARE\Microsoft\Windows Kits\Installed Roots',
+        'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows Kits\Installed Roots')) {
+    $value = Get-ItemProperty -LiteralPath $rootsKey -Name 'KitsRoot10' -ErrorAction SilentlyContinue
+    if ($value -and $value.KitsRoot10) {
+        $kitsRoot = $value.KitsRoot10
+        break
+    }
+}
+if (-not $kitsRoot) {
+    $kitsRoot = 'C:\Program Files (x86)\Windows Kits\10'
+}
+$sdkLib = Join-Path $kitsRoot 'Lib\10.0.22621.0'
 
 Write-Host "MSBuild: $msbuild"
 Write-Host "UWP XAML targets present: $(Test-Path -LiteralPath $uwpTargets)"

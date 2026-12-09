@@ -1,3 +1,5 @@
+using System;
+
 namespace YouTubeMusicGameBar
 {
     public static class PlaybackActivityPolicyTests
